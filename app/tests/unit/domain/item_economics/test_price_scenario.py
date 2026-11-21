@@ -450,3 +450,29 @@ def test_c22_piecewise_budget_matches_the_capped_calculator_across_crossing() ->
             calculate_term_amounts(terms, price, None),
         )
         assert 2 * abs(model_budget - persisted_budget) <= 2
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("residual", "constant", "cost"),
+    [
+        (100_000, 0, 6_250_00),  # cap binds: 4 x cost
+        (80_000, 215_000, 6_250_00),  # cap binds over the residual
+        (80_000, 2_000_000, 50_000),  # residual binds: expensive purchase
+        (65_000, 35_000, 1),
+    ],
+)
+def test_break_even_for_cost_is_the_least_price_whose_budget_covers_it(residual, constant, cost):
+    model = price_scenario.PriceModel(residual, constant, 1_302_0833)
+
+    price = price_scenario.break_even_price_for_cost_minor(model, cost)
+
+    assert price is not None
+    assert price_scenario.budget_minor(price, model) >= cost
+    assert price == 0 or price_scenario.budget_minor(price - 1, model) < cost
+
+
+@pytest.mark.unit
+def test_break_even_for_cost_is_none_when_nothing_can_be_funded():
+    assert price_scenario.break_even_price_for_cost_minor(price_scenario.PriceModel(0, 0, 1), 100) is None
+    assert price_scenario.break_even_price_for_cost_minor(price_scenario.PriceModel(100_000, 0, 1), 0) is None

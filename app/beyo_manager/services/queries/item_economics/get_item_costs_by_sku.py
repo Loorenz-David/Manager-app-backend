@@ -23,6 +23,7 @@ from decimal import Decimal
 from sqlalchemy import func, select, text
 
 from beyo_manager.domain.item_economics.calculator import (
+    PRODUCTION_BUDGET_CAP_PERCENT,
     calculate_actual_worker_minutes,
     calculate_consumed_cost_minor,
     calculate_term_amount,
@@ -30,6 +31,14 @@ from beyo_manager.domain.item_economics.calculator import (
 from beyo_manager.domain.item_economics.enums import (
     CostModelTermCalculationTypeEnum,
     ItemCostEvaluationKindEnum,
+)
+from beyo_manager.domain.item_economics.price_scenario import (
+    PriceModel,
+    break_even_price_for_cost_minor,
+    ceil_to_step,
+    collapse_terms,
+    infeasible_at_or_below_minor,
+    slider_domain,
 )
 from beyo_manager.domain.item_economics.typical_filters import project_typical_seconds
 from beyo_manager.domain.items.enums import ItemCurrencyEnum
@@ -48,6 +57,9 @@ from beyo_manager.services.context import ServiceContext
 from beyo_manager.services.infra.pricing_api.auth import (
     refuse_pricing_api_auth,
     verify_pricing_api_request,
+)
+from beyo_manager.services.queries.item_economics.get_task_price_scenario import (
+    get_task_price_scenario,
 )
 from beyo_manager.services.queries.working_sections.get_working_section_typical_times import (
     typical_times_statement,
@@ -263,6 +275,161 @@ async def _recorded_restoration(
     )
 
 
+_TERM_TYPE = {
+    CostModelTermCalculationTypeEnum.PERCENTAGE_OF_EXPECTED_SALE_PRICE: "percentOfPrice",
+    CostModelTermCalculationTypeEnum.FIXED_AMOUNT: "fixed",
+    CostModelTermCalculationTypeEnum.ITEM_PURCHASE_COST: "purchaseCost",
+}
+
+
+def _optional_amount(minor: int | None) -> str | None:
+    return _amount(minor) if minor is not None else None
+
+
+def _price_anchor(
+    labor_cost_minor: int, break_even: int | None, suggested: int | None
+) -> dict:
+    return {
+        "laborCost": _amount(labor_cost_minor),
+        "breakEvenPrice": _optional_amount(break_even),
+        "suggestedPrice": _optional_amount(suggested),
+    }
+
+
+async def _latest_primary_task(ctx: ServiceContext, item: Item) -> Task | None:
+    return await ctx.session.scalar(
+        select(Task)
+        .join(TaskItem, TaskItem.task_id == Task.client_id)
+        .where(
+            Task.workspace_id == ctx.workspace_id,
+            Task.is_deleted.is_(False),
+            TaskItem.workspace_id == ctx.workspace_id,
+            TaskItem.item_id == item.client_id,
+            TaskItem.role == TaskItemRoleEnum.PRIMARY,
+            TaskItem.removed_at.is_(None),
+        )
+        .order_by(Task.created_at.desc(), Task.client_id.desc())
+        .limit(1)
+    )
+
+
+async def _projection(
+    ctx: ServiceContext,
+    item: Item,
+    selection,
+    terms: list,
+    valuation: ItemValuation | None,
+    restoration_cost: dict | None,
+    response_currency: ItemCurrencyEnum | None,
+) -> dict | None:
+    """The price-suggestion inputs and anchors the Manager price screen uses.
+
+    `fromTypicalTime` is the Manager screen's own suggestion — read from
+    `get_task_price_scenario` on the item's most recent task, so the two can never
+    disagree. `fromRecordedTime` applies the same price model to the restoration
+    cost actually recorded. Null when the item's category has no cost group, basis
+    or cost model, or when that configuration's currency differs from the item's
+    (the Manager screen withholds its suggestion in the same case).
+    """
+    basis = selection.basis_version
+    model = selection.cost_model_version
+    if basis is None or model is None:
+        return None
+    if basis.currency != model.currency or (
+        response_currency is not None and basis.currency != response_currency
+    ):
+        return None
+
+    purchase_minor = valuation.purchase_cost_minor if valuation is not None else None
+    cost_terms = []
+    for term in terms:
+        kind = term.calculation_type
+        if kind is CostModelTermCalculationTypeEnum.FIXED_AMOUNT:
+            amount = _optional_amount(term.fixed_amount_minor)
+        elif kind is CostModelTermCalculationTypeEnum.ITEM_PURCHASE_COST:
+            amount = _optional_amount(purchase_minor)
+        else:
+            amount = None
+        cost_terms.append(
+            {
+                "name": term.name,
+                "type": _TERM_TYPE[kind],
+                "percent": str(term.percent_value) if term.percent_value is not None else None,
+                "amount": amount,
+            }
+        )
+
+    rate = basis.cost_per_worker_minute_minor
+    collapsed = collapse_terms(terms, purchase_minor)
+    price_model = None
+    minimum_price = None
+    if collapsed is not None:
+        residual_percent_milli, constant_deduction_minor = collapsed
+        price_model = PriceModel(
+            residual_percent_milli=residual_percent_milli,
+            constant_deduction_minor=constant_deduction_minor,
+            cost_per_worker_minute_ten_thousandths=int(rate.scaleb(4)),
+            budget_cap_percent_milli=int(PRODUCTION_BUDGET_CAP_PERCENT.scaleb(3)),
+        )
+        minimum_price = infeasible_at_or_below_minor(price_model) + 1
+
+    typical_time = None
+    from_typical = None
+    task = await _latest_primary_task(ctx, item)
+    if task is not None:
+        scenario = await get_task_price_scenario(
+            replace(ctx, incoming_data={"task_client_id": task.client_id})
+        )
+        typical = scenario["typical"]
+        seconds = int(typical["total_seconds"])
+        typical_time = {
+            "taskNumber": task.task_scalar_id,
+            "minutes": _minutes(seconds),
+            "isEstimated": bool(typical["is_estimated"]),
+            "sectionsWithoutTypical": int(typical["sections_without_sample"]),
+            "sectionsTotal": int(typical["sections_total"]),
+        }
+        anchors = scenario["anchors"]
+        if anchors is not None and seconds > 0:
+            from_typical = _price_anchor(
+                calculate_consumed_cost_minor(seconds, rate),
+                anchors["break_even_price_minor"],
+                anchors["suggested_price_minor"],
+            )
+
+    from_recorded = None
+    if (
+        price_model is not None
+        and restoration_cost is not None
+        and restoration_cost["source"] == RESTORATION_SOURCE_ACTUAL
+    ):
+        labor_minor = int(Decimal(restoration_cost["amount"]) * 100)
+        break_even = break_even_price_for_cost_minor(price_model, labor_minor)
+        domain = (
+            slider_domain(break_even, item.quantity, minimum_price - 1)
+            if break_even is not None and minimum_price is not None
+            else None
+        )
+        suggested = (
+            ceil_to_step(break_even, domain.step_minor)
+            if domain is not None and break_even is not None
+            else None
+        )
+        from_recorded = _price_anchor(labor_minor, break_even, suggested)
+
+    return {
+        "laborRatePerMinute": str((rate / 100).quantize(Decimal("0.000001"))),
+        "laborRatePerHour": str((rate * 60 / 100).quantize(Decimal("0.01"))),
+        "laborCapPercent": str(PRODUCTION_BUDGET_CAP_PERCENT.quantize(Decimal("0.001"))),
+        "costTerms": cost_terms,
+        "missingPurchaseCost": collapsed is None,
+        "minimumPrice": _optional_amount(minimum_price),
+        "typicalTime": typical_time,
+        "fromTypicalTime": from_typical,
+        "fromRecordedTime": from_recorded,
+    }
+
+
 async def get_item_costs_for_pricing_app(ctx: ServiceContext) -> dict:
     """Authenticate the pricing app, then answer for its configured workspace.
 
@@ -407,12 +574,19 @@ async def get_item_costs_by_sku(ctx: ServiceContext) -> dict:
     if len(distinct) > 1:
         detail = ", ".join(f"{source}={value.value}" for source, value in sorted(currencies.items()))
         raise ConflictError(f"ITEM_COST_CURRENCY_MISMATCH: {detail}")
+    response_currency = next(iter(distinct)) if distinct else None
+    projection = await _projection(
+        ctx, item, selection, list(terms), valuation, restoration_cost, response_currency
+    )
+    if response_currency is None and projection is not None:
+        response_currency = selection.basis_version.currency  # type: ignore[union-attr]
 
     return {
         "sku": item.sku,
-        "currency": _ISO_CURRENCY[distinct.pop()] if distinct else None,
+        "currency": _ISO_CURRENCY[response_currency] if response_currency is not None else None,
         "expectedSalePrice": expected_sale_price,
         "purchaseCost": purchase_cost,
         "restorationCost": restoration_cost,
         "otherCosts": other_costs,
+        "projection": projection,
     }

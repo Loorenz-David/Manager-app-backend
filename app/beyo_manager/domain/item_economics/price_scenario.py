@@ -157,6 +157,32 @@ def break_even_price_minor(
     return _least_price_for_seconds(model, typical_total_seconds)
 
 
+def break_even_price_for_cost_minor(model: PriceModel, cost_minor: int) -> int | None:
+    """The least price whose production budget covers ``cost_minor``.
+
+    The money twin of ``break_even_price_minor``: that one funds a typical
+    *time* through the seconds allowance; this funds an already-priced cost
+    (e.g. recorded restoration labour) through ``budget_minor`` directly.
+    """
+    if model.residual_percent_milli <= 0 or model.budget_cap_percent_milli <= 0 or cost_minor <= 0:
+        return None
+    if budget_minor(0, model) >= cost_minor:
+        return 0
+    high = 1
+    while high <= SEARCH_CAP_MINOR and budget_minor(high, model) < cost_minor:
+        high *= 2
+    if high > SEARCH_CAP_MINOR:
+        return None
+    low = 0
+    while low + 1 < high:
+        middle = (low + high) // 2
+        if budget_minor(middle, model) >= cost_minor:
+            high = middle
+        else:
+            low = middle
+    return high
+
+
 def infeasible_at_or_below_minor(model: PriceModel) -> int:
     least_feasible = _least_price_for_seconds(model, 1)
     if least_feasible is None:
@@ -229,6 +255,7 @@ __all__ = [
     "SliderDomain",
     "allowance_seconds",
     "allowed_centimin",
+    "break_even_price_for_cost_minor",
     "break_even_price_minor",
     "budget_minor",
     "ceil_to_step",

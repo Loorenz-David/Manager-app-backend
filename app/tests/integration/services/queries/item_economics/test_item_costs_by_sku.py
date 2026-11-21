@@ -38,6 +38,8 @@ from beyo_manager.models.tables.tasks.task_item import TaskItem
 from beyo_manager.models.tables.tasks.task_step import TaskStep
 from beyo_manager.models.tables.working_sections.working_section import WorkingSection
 from beyo_manager.services.context import ServiceContext
+from beyo_manager.domain.item_economics import price_scenario
+from beyo_manager.services.queries.item_economics.get_task_price_scenario import get_task_price_scenario
 from beyo_manager.services.queries.item_economics.get_item_costs_by_sku import (
     get_item_costs_by_sku,
     get_item_costs_for_pricing_app,
@@ -166,6 +168,7 @@ async def test_item_with_nothing_recorded_answers_all_nulls(db_session):
         "purchaseCost": None,
         "restorationCost": None,
         "otherCosts": None,
+        "projection": None,
     }
 
 
@@ -430,3 +433,95 @@ async def test_case_only_twins_are_ambiguous_without_an_exact_match(db_session):
 
     with pytest.raises(ConflictError, match="ITEM_SKU_AMBIGUOUS"):
         await get_item_costs_by_sku(_ctx(db_session, workspace.client_id, f"ch7-{token}"))
+
+
+async def _priced_setup(db_session, *, expected=None, purchase=180000):
+    """Fixture + profit 15% + vat 20% terms, a recorded task and five finished
+    tasks elsewhere so its two sections have typicals (600 s and 300 s)."""
+    workspace, user, item, task, basis, model, valuation = await _setup(db_session)
+    valuation.expected_sale_price_minor = expected
+    valuation.purchase_cost_minor = purchase
+    db_session.add_all([
+        CostModelTerm(workspace_id=workspace.client_id, cost_model_version_id=model.client_id, name="profit",
+                      calculation_type=CostModelTermCalculationTypeEnum.PERCENTAGE_OF_EXPECTED_SALE_PRICE,
+                      percent_value=Decimal("15.000"), created_by_id=user.client_id),
+        CostModelTerm(workspace_id=workspace.client_id, cost_model_version_id=model.client_id, name="vat",
+                      calculation_type=CostModelTermCalculationTypeEnum.PERCENTAGE_OF_EXPECTED_SALE_PRICE,
+                      percent_value=Decimal("20.000"), created_by_id=user.client_id),
+        CostModelTerm(workspace_id=workspace.client_id, cost_model_version_id=model.client_id, name="purchase",
+                      calculation_type=CostModelTermCalculationTypeEnum.ITEM_PURCHASE_COST,
+                      created_by_id=user.client_id),
+    ])
+    sanding, oiling = _section(workspace, "sanding"), _section(workspace, "oiling")
+    db_session.add_all([sanding, oiling])
+    await db_session.flush()
+    closed = datetime.now(timezone.utc)
+    for n in range(5):
+        history = await _second_task(db_session, workspace, user, scalar_id=20 + n)
+        db_session.add_all([
+            _step(workspace, user, history, sanding, seconds=600, closed_at=closed),
+            _step(workspace, user, history, oiling, seconds=300, closed_at=closed),
+        ])
+    db_session.add_all([
+        _step(workspace, user, task, sanding, seconds=1500),
+        _step(workspace, user, task, oiling, seconds=240),
+    ])
+    await db_session.flush()
+    return workspace, user, item, task, basis, model, valuation
+
+
+async def test_projection_lists_terms_and_matches_the_manager_price_screen(db_session):
+    workspace, _user, item, task, basis, _model, _valuation = await _priced_setup(db_session, expected=None)
+
+    data = await get_item_costs_by_sku(_ctx(db_session, workspace.client_id, item.sku))
+    projection = data["projection"]
+
+    assert data["expectedSalePrice"] is None  # a suggestion does not need a retail price
+    assert projection["laborCapPercent"] == "25.000"
+    assert projection["laborRatePerMinute"] == str((basis.cost_per_worker_minute_minor / 100).quantize(Decimal("0.000001")))
+    assert projection["costTerms"] == [
+        {"name": "fixed", "type": "fixed", "percent": None, "amount": "1.00"},
+        {"name": "profit", "type": "percentOfPrice", "percent": "15.000", "amount": None},
+        {"name": "vat", "type": "percentOfPrice", "percent": "20.000", "amount": None},
+        {"name": "purchase", "type": "purchaseCost", "percent": None, "amount": "1800.00"},
+    ]
+    assert projection["missingPurchaseCost"] is False
+    assert projection["typicalTime"] == {
+        "taskNumber": task.task_scalar_id, "minutes": "15.00", "isEstimated": False,
+        "sectionsWithoutTypical": 0, "sectionsTotal": 2,
+    }
+    # The typical-time suggestion IS the Manager screen's.
+    scenario = await get_task_price_scenario(ServiceContext(
+        identity={"workspace_id": workspace.client_id}, incoming_data={"task_client_id": task.client_id},
+        session=db_session,
+    ))
+    anchors = scenario["anchors"]
+    assert projection["fromTypicalTime"]["breakEvenPrice"] == f"{anchors['break_even_price_minor'] / 100:.2f}"
+    assert projection["fromTypicalTime"]["suggestedPrice"] == f"{anchors['suggested_price_minor'] / 100:.2f}"
+    assert projection["minimumPrice"] == f"{(anchors['infeasible_at_or_below_minor'] + 1) / 100:.2f}"
+
+
+async def test_projection_from_recorded_time_is_the_least_price_covering_the_restoration_cost(db_session):
+    workspace, _user, item, _task, basis, _model, _valuation = await _priced_setup(db_session, expected=500000)
+
+    data = await get_item_costs_by_sku(_ctx(db_session, workspace.client_id, item.sku))
+    recorded = data["projection"]["fromRecordedTime"]
+
+    labor = int(Decimal(data["restorationCost"]["amount"]) * 100)
+    assert recorded["laborCost"] == data["restorationCost"]["amount"]
+    model = price_scenario.PriceModel(65_000, 100 + 180000, int(basis.cost_per_worker_minute_minor.scaleb(4)))
+    break_even = int(Decimal(recorded["breakEvenPrice"]) * 100)
+    assert price_scenario.budget_minor(break_even, model) >= labor > price_scenario.budget_minor(break_even - 1, model)
+    assert Decimal(recorded["suggestedPrice"]) >= Decimal(recorded["breakEvenPrice"])
+
+
+async def test_projection_without_purchase_cost_lists_terms_but_cannot_suggest(db_session):
+    workspace, _user, item, *_ = await _priced_setup(db_session, expected=500000, purchase=None)
+
+    projection = (await get_item_costs_by_sku(_ctx(db_session, workspace.client_id, item.sku)))["projection"]
+
+    assert projection["missingPurchaseCost"] is True
+    assert projection["minimumPrice"] is None
+    assert projection["fromTypicalTime"] is None
+    assert projection["fromRecordedTime"] is None
+    assert projection["costTerms"][-1] == {"name": "purchase", "type": "purchaseCost", "percent": None, "amount": None}
