@@ -196,7 +196,7 @@ async def test_seed_item_economics_creates_requested_configuration_and_updates_o
         "materials": Decimal("5.000"),
         "logistic_cost": Decimal("2.500"),
         "packing": Decimal("2.500"),
-        "moms": Decimal("15.000"),
+        "unforeseen_costs": Decimal("15.000"),
         "profit_margin": Decimal("25.000"),
         "Purchase": None,
     }

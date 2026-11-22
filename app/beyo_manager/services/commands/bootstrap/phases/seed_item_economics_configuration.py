@@ -110,7 +110,7 @@ BOOTSTRAP_COST_MODEL_TERM_SPECS: tuple[BootstrapCostModelTermSpec, ...] = (
     ),
     BootstrapCostModelTermSpec(
         client_id="cmvt_01M04J72NFTD9Q7QRWM0X83NSW",
-        name="moms",
+        name="unforeseen_costs",
         calculation_type=CostModelTermCalculationTypeEnum.PERCENTAGE_OF_EXPECTED_SALE_PRICE,
         percent_value=Decimal("15.000"),
     ),
