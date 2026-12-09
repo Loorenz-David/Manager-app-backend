@@ -18,8 +18,8 @@ Run it BEFORE the manual recount: it decrements stored, the count then sets the 
 Dry-run by default: it performs the real settlement inside a transaction, prints one line
 per fabric and per requirement, then rolls back. ``--execute`` commits.
 
-    python -m scripts.backfill.settle_finished_task_upholstery settle-finished-task-upholstery
-    python -m scripts.backfill.settle_finished_task_upholstery settle-finished-task-upholstery --execute
+    python -m scripts.backfill.settle_finished_task_upholstery
+    python -m scripts.backfill.settle_finished_task_upholstery --execute
 """
 
 from __future__ import annotations
