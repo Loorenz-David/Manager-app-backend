@@ -195,3 +195,56 @@ async def test_order_list_filters_by_inventory(db_session):
     )
 
     assert [row["client_id"] for row in out["orders_pagination"]["items"]] == [mine.client_id]
+
+
+async def test_item_photo_with_an_upload_event_serializes(db_session):
+    """Prod 500 (2026-12-09): ``serialize_image`` reads ``image.last_event``; without an eager
+    load that is a lazy load on an async session (MissingGreenlet). Real item photos all have
+    an upload event, so every bucket with a photographed item failed."""
+    from beyo_manager.domain.images.enums import (
+        ImageEventTypeEnum,
+        ImageLinkEntityTypeEnum,
+        ImageSourceTypeEnum,
+        ImageStorageProviderEnum,
+    )
+    from beyo_manager.models.tables.images.image import Image
+    from beyo_manager.models.tables.images.image_event import ImageEvent
+    from beyo_manager.models.tables.images.image_link import ImageLink
+
+    ws, user, inv, uph, sfx = await _seed(db_session)
+    req = await _requirement(
+        db_session, ws, user, inv, uph, f"{sfx}p", S.AVAILABLE, Decimal("2"),
+        [TaskStateEnum.WORKING],
+    )
+    image = Image(
+        client_id=f"img_{sfx}", image_url="https://images.example/chair.jpg",
+        storage_provider=ImageStorageProviderEnum.EXTERNAL,
+        source_type=ImageSourceTypeEnum.EXTERNAL_URL, created_by_id=user.client_id,
+    )
+    db_session.add(image)
+    await db_session.flush()
+    event = ImageEvent(
+        client_id=f"iev_{sfx}", image_id=image.client_id,
+        type=ImageEventTypeEnum.UPLOAD_ITEM_IMAGE, created_by_id=user.client_id,
+    )
+    db_session.add(event)
+    await db_session.flush()
+    image.last_event_id = event.client_id
+    db_session.add(
+        ImageLink(
+            client_id=f"iml_{sfx}", image_id=image.client_id,
+            entity_type=ImageLinkEntityTypeEnum.ITEM, entity_client_id=f"itm_{sfx}p",
+            display_order=0,
+        )
+    )
+    await db_session.flush()
+    db_session.expunge_all()  # as in a real request: nothing already loaded
+
+    out = await list_upholstery_inventory_requirements(
+        _ctx(db_session, ws, user, inv, "available,needs_ordering,ordered")
+    )
+
+    row = out["requirements_pagination"]["items"][0]
+    assert row["requirement"]["client_id"] == req.client_id
+    assert row["item_images"][0]["client_id"] == image.client_id
+    assert row["item_images"][0]["last_event"]["client_id"] == event.client_id

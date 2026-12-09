@@ -20,6 +20,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from sqlalchemy import and_, func, select
+from sqlalchemy.orm import selectinload
 
 from beyo_manager.domain.images.enums import ImageLinkEntityTypeEnum
 from beyo_manager.domain.images.serializers import serialize_image, serialize_image_light
@@ -143,6 +144,8 @@ async def list_upholstery_inventory_requirements(ctx: ServiceContext) -> dict:
                 )
                 .where(Image.deleted_at.is_(None))
                 .order_by(ImageLink.entity_client_id, ImageLink.display_order.asc())
+                # serialize_image reads image.last_event: a lazy load here is a 500 on async.
+                .options(selectinload(Image.last_event))
             )
         ).all():
             bucket = images.setdefault(item_id, [])
