@@ -122,10 +122,17 @@ async def route_list_upholstery_orders(
     offset: int = Query(0, ge=0),
     q: str | None = Query(None, max_length=200),
     states: str | None = Query(None),
+    upholstery_inventory_ids: str | None = Query(None, max_length=1000),
 ):
     ctx = ServiceContext(
         incoming_data={},
-        query_params={"limit": limit, "offset": offset, "q": q, "states": states},
+        query_params={
+            "limit": limit,
+            "offset": offset,
+            "q": q,
+            "states": states,
+            "upholstery_inventory_ids": upholstery_inventory_ids,
+        },
         identity=claims,
         session=session,
     )

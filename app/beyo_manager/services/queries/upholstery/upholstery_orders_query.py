@@ -122,6 +122,11 @@ async def list_upholstery_orders(ctx: ServiceContext) -> dict:
     if states_list:
         stmt = stmt.where(UpholsteryOrder.state.in_(states_list))
 
+    # The inventory detail's "Ordered" pill lists the open orders of one inventory.
+    inventory_ids_list = _split_csv(ctx.query_params.get("upholstery_inventory_ids"))
+    if inventory_ids_list:
+        stmt = stmt.where(UpholsteryOrder.upholstery_inventory_id.in_(inventory_ids_list))
+
     if q:
         q_like = f"%{q}%"
         q_subq = (

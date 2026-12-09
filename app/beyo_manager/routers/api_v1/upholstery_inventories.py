@@ -25,6 +25,9 @@ from beyo_manager.services.queries.upholstery.get_upholstery_inventory_history i
     get_upholstery_inventory_history,
 )
 from beyo_manager.services.queries.upholstery.list_upholstery_inventories import list_upholstery_inventories
+from beyo_manager.services.queries.upholstery.list_upholstery_inventory_requirements import (
+    list_upholstery_inventory_requirements,
+)
 from beyo_manager.services.run_service import run_service
 
 router = APIRouter(prefix="/api/v1/upholstery-inventories", tags=["upholstery-inventories"])
@@ -130,6 +133,28 @@ async def route_get_upholstery_inventory_history(
         session=session,
     )
     outcome = await run_service(get_upholstery_inventory_history, ctx)
+    if not outcome.success:
+        return build_err(outcome.error)
+    return build_ok(outcome.data)
+
+
+@router.get("/{client_id}/requirements")
+async def route_list_upholstery_inventory_requirements(
+    client_id: str,
+    claims: dict = Depends(require_roles([ADMIN, MANAGER, WORKER])),
+    session: AsyncSession = Depends(get_db),
+    states: str = Query(..., max_length=200),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    """Requirements behind a quantity bucket (``states`` csv), with item and current task."""
+    ctx = ServiceContext(
+        incoming_data={"client_id": client_id},
+        query_params={"states": states, "limit": limit, "offset": offset},
+        identity=claims,
+        session=session,
+    )
+    outcome = await run_service(list_upholstery_inventory_requirements, ctx)
     if not outcome.success:
         return build_err(outcome.error)
     return build_ok(outcome.data)

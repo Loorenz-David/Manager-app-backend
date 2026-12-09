@@ -51,6 +51,8 @@ NEEDS_ORDERING = ItemUpholsteryRequirementStateEnum.NEEDS_ORDERING
 ORDERED = ItemUpholsteryRequirementStateEnum.ORDERED
 AVAILABLE = ItemUpholsteryRequirementStateEnum.AVAILABLE
 FAILED = ItemUpholsteryRequirementStateEnum.FAILED
+IN_USE = ItemUpholsteryRequirementStateEnum.IN_USE
+COMPLETED = ItemUpholsteryRequirementStateEnum.COMPLETED
 
 
 def _ctx(db_session, workspace, user, incoming_data, **extra) -> ServiceContext:
@@ -258,13 +260,13 @@ async def test_terminal_commands_release_ordered_fabric(
     assert inventory.current_amount_in_need_meters == Decimal("1.500")
 
 
-# --- what it must NOT touch ---------------------------------------------------------
+# --- allocated fabric (2026-12-09 drift cleanup) -------------------------------------
 
 
-async def test_allocated_fabric_is_left_alone(db_session, dispatched):
-    """`available` fabric was allocated; settling only cancels what never arrived."""
+async def test_done_task_records_its_available_fabric_as_used(db_session, dispatched):
+    """Fabric used outside an installation step (weaving, no steps) was never consumed."""
     workspace, user, suffix = await _seed(db_session)
-    task, _, _, req, inventory, _ = await _seed_graph(
+    task, _, iup, req, inventory, _ = await _seed_graph(
         db_session, workspace, user, f"{suffix}c", req_state=AVAILABLE,
         stored=Decimal("2.000"),
     )
@@ -276,8 +278,120 @@ async def test_allocated_fabric_is_left_alone(db_session, dispatched):
     )
     await _refresh(db_session, req, inventory)
 
-    assert req.state == AVAILABLE
-    assert inventory.current_amount_in_need_meters == Decimal("1.500")
+    assert req.state == COMPLETED
+    assert req.completed_at is not None and req.failed_at is None
+    assert inventory.current_stored_amount_meters == Decimal("0.500")
+    assert inventory.current_amount_in_need_meters == Decimal("0.000")
+    assert inventory.total_upholstery_used_meters == Decimal("1.500")
+    assert inventory.total_upholstery_used_inventory_meters == Decimal("1.500")
+    ledger = (
+        await db_session.execute(
+            select(UpholsteryInventoryHistoryRecord).where(
+                UpholsteryInventoryHistoryRecord.upholstery_inventory_id == inventory.client_id,
+                UpholsteryInventoryHistoryRecord.parent_record_id.is_(None),
+            )
+        )
+    ).scalars().all()
+    assert [(row.movement_type.value, row.trigger, row.anomaly) for row in ledger] == [
+        ("used_direct", "task_finished", None)
+    ]
+    settle_events = [
+        e for e in dispatched if e.event_name == "item:upholstery-requirement-state-changed"
+    ]
+    assert [(e.client_id, e.extra) for e in settle_events] == [
+        (iup.client_id, {"new_state": "completed"})
+    ]
+
+
+async def test_done_task_never_fails_on_short_stock(db_session, dispatched):
+    """The books hold less than was used: stored floors at 0 and the row is marked."""
+    workspace, user, suffix = await _seed(db_session)
+    task, _, _, req, inventory, _ = await _seed_graph(
+        db_session, workspace, user, f"{suffix}c2", req_state=AVAILABLE,
+        amount=Decimal("750.000"), in_need=Decimal("750.000"), stored=Decimal("12.000"),
+    )
+
+    await force_task_ready(
+        _ctx(db_session, workspace, user, {
+            "client_id": task.client_id, "reason": "done", "mark_inaccurate": True,
+        })
+    )
+    await _refresh(db_session, task, req, inventory)
+
+    assert task.state == TaskStateEnum.READY
+    assert req.state == COMPLETED
+    assert inventory.current_stored_amount_meters == Decimal("0.000")
+    assert inventory.current_amount_in_need_meters == Decimal("0.000")
+    assert inventory.total_upholstery_used_meters == Decimal("750.000")
+    assert inventory.inventory_condition == UpholsteryInventoryConditionEnum.OUT_OF_STOCK
+    anomaly = (
+        await db_session.execute(
+            select(UpholsteryInventoryHistoryRecord.anomaly).where(
+                UpholsteryInventoryHistoryRecord.upholstery_inventory_id == inventory.client_id,
+                UpholsteryInventoryHistoryRecord.parent_record_id.is_(None),
+            )
+        )
+    ).scalar_one()
+    assert anomaly == "stored_clamped_at_zero"
+
+
+async def test_done_task_finishes_in_use_fabric(db_session):
+    workspace, user, suffix = await _seed(db_session)
+    task, _, _, req, inventory, _ = await _seed_graph(
+        db_session, workspace, user, f"{suffix}c3", req_state=IN_USE,
+        in_need=Decimal("0"), task_state=TaskStateEnum.READY,
+    )
+    inventory.current_amount_in_use_meters = Decimal("1.500")
+    await db_session.flush()
+
+    events = await settle_finished_task_upholstery(
+        db_session, [(task, TaskStateEnum.WORKING)],
+        workspace_id=workspace.client_id, actor_user_id=user.client_id,
+        now=datetime.now(timezone.utc),
+    )
+    await _refresh(db_session, req, inventory)
+
+    assert [e.extra for e in events] == [{"new_state": "completed"}]
+    assert req.state == COMPLETED
+    assert inventory.current_amount_in_use_meters == Decimal("0.000")
+    assert inventory.current_stored_amount_meters == Decimal("0")
+    assert inventory.total_upholstery_used_meters == Decimal("1.500")
+
+
+async def test_cancelled_task_returns_in_use_fabric_to_stock(db_session, dispatched):
+    workspace, user, suffix = await _seed(db_session)
+    task, _, _, req, inventory, _ = await _seed_graph(
+        db_session, workspace, user, f"{suffix}c4", req_state=IN_USE,
+        in_need=Decimal("0"), task_state=TaskStateEnum.WORKING,
+    )
+    inventory.current_amount_in_use_meters = Decimal("1.500")
+    await db_session.flush()
+
+    await cancel_task(_ctx(db_session, workspace, user, {"client_id": task.client_id}))
+    await _refresh(db_session, req, inventory)
+
+    assert req.state == FAILED
+    assert inventory.current_amount_in_use_meters == Decimal("0.000")
+    assert inventory.current_stored_amount_meters == Decimal("1.500")
+    assert inventory.total_upholstery_used_meters == Decimal("0")
+
+
+async def test_cancelled_task_releases_available_fabric(db_session, dispatched):
+    workspace, user, suffix = await _seed(db_session)
+    task, _, _, req, inventory, _ = await _seed_graph(
+        db_session, workspace, user, f"{suffix}c5", req_state=AVAILABLE,
+        stored=Decimal("2.000"), task_state=TaskStateEnum.WORKING,
+    )
+
+    await cancel_task(_ctx(db_session, workspace, user, {"client_id": task.client_id}))
+    await _refresh(db_session, req, inventory)
+
+    assert req.state == FAILED
+    assert inventory.current_stored_amount_meters == Decimal("2.000")
+    assert inventory.current_amount_in_need_meters == Decimal("0.000")
+
+
+# --- what it must NOT touch ---------------------------------------------------------
 
 
 async def test_item_still_on_an_unfinished_task_keeps_its_demand(db_session, dispatched):
@@ -400,12 +514,13 @@ async def test_backfill_settles_stranded_rows_and_only_those(db_session):
         task_state=TaskStateEnum.WORKING,
     )
 
-    cancelled = await settle_finished_tasks(
+    outcome = await settle_finished_tasks(
         db_session, workspace_id=workspace.client_id, task_id=None
     )
     await _refresh(db_session, stranded, stranded_inv, live, live_inv)
 
-    assert [row.requirement_id for row in cancelled] == [stranded.client_id]
+    assert [row.requirement_id for row in outcome.cancelled] == [stranded.client_id]
+    assert outcome.completed == []
     assert stranded.state == FAILED
     assert stranded_inv.current_amount_in_need_meters == Decimal("0.000")
     assert live.state == NEEDS_ORDERING
@@ -418,6 +533,33 @@ async def test_backfill_settles_stranded_rows_and_only_those(db_session):
         )
     ).scalars().all()
     assert trigger == ["maintenance_script"]
-    assert await settle_finished_tasks(
+    assert len(await settle_finished_tasks(
         db_session, workspace_id=workspace.client_id, task_id=None
-    ) == []
+    )) == 0
+
+
+async def test_backfill_completes_available_fabric_of_done_tasks(db_session):
+    from scripts.backfill.settle_finished_task_upholstery import settle_finished_tasks
+
+    workspace, user, suffix = await _seed(db_session)
+    _, _, _, ghost, ghost_inv, _ = await _seed_graph(
+        db_session, workspace, user, f"{suffix}j", req_state=AVAILABLE,
+        amount=Decimal("4.000"), in_need=Decimal("4.000"), stored=Decimal("16.000"),
+        task_state=TaskStateEnum.READY,
+    )
+    _, _, _, live, live_inv, _ = await _seed_graph(
+        db_session, workspace, user, f"{suffix}k", req_state=AVAILABLE,
+        stored=Decimal("2.000"), task_state=TaskStateEnum.WORKING,
+    )
+
+    outcome = await settle_finished_tasks(
+        db_session, workspace_id=workspace.client_id, task_id=None
+    )
+    await _refresh(db_session, ghost, ghost_inv, live, live_inv)
+
+    assert [row.requirement_id for row in outcome.completed] == [ghost.client_id]
+    assert ghost.state == COMPLETED
+    assert ghost_inv.current_stored_amount_meters == Decimal("12.000")
+    assert ghost_inv.current_amount_in_need_meters == Decimal("0.000")
+    assert live.state == AVAILABLE
+    assert live_inv.current_stored_amount_meters == Decimal("2.000")

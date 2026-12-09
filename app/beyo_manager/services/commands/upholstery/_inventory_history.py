@@ -65,6 +65,10 @@ if TYPE_CHECKING:
 
 
 ANOMALY_IN_NEED_CLAMPED = "in_need_clamped_at_zero"
+# A finished task's fabric was recorded as used although the books held less than that:
+# the bucket was floored at 0 instead of refusing (finishing a task must never fail on stock).
+ANOMALY_STORED_CLAMPED = "stored_clamped_at_zero"
+ANOMALY_IN_USE_CLAMPED = "in_use_clamped_at_zero"
 DETAILS_ID_CAP = 50
 
 _CORRELATION_KEY = "uih_correlation_id"

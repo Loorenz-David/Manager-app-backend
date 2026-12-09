@@ -38,6 +38,8 @@ from beyo_manager.models.tables.upholstery.upholstery_inventory_history_record i
 )
 from beyo_manager.services.commands.upholstery._inventory_history import (
     ANOMALY_IN_NEED_CLAMPED,
+    ANOMALY_IN_USE_CLAMPED,
+    ANOMALY_STORED_CLAMPED,
     BucketSnapshot,
     InventoryMovementContext,
     record_inventory_created,
@@ -207,19 +209,26 @@ async def finish_in_use(
     source: ItemUpholsteryRequirementSourceEnum,
     *,
     movement: InventoryMovementContext,
+    allow_short_stock: bool = False,
 ) -> UpholsteryInventoryHistoryRecord:
     """
     Decrement in_use by quantity; route to used_inventory or used_surplus totals by source.
-    Guard: raises ValidationError if in_use would go negative.
+    Guard: raises ValidationError if in_use would go negative — unless ``allow_short_stock``,
+    which floors in_use at 0 and marks the ledger row (used when a task has already finished:
+    the work happened, so the book must follow it rather than refuse).
     No condition re-evaluation — net (stored − in_need) is unchanged.
     """
     inv = await _load_inventory(session, workspace_id, upholstery_inventory_id)
     before = BucketSnapshot.of(inv)
     new_in_use = (inv.current_amount_in_use_meters or Decimal("0")) - quantity
+    anomaly = None
     if new_in_use < Decimal("0"):
-        raise ValidationError(
-            "Inventory inconsistency: completion quantity exceeds recorded in-use amount."
-        )
+        if not allow_short_stock:
+            raise ValidationError(
+                "Inventory inconsistency: completion quantity exceeds recorded in-use amount."
+            )
+        new_in_use = Decimal("0")
+        anomaly = ANOMALY_IN_USE_CLAMPED
     inv.current_amount_in_use_meters = new_in_use
     _add_used_totals(inv, quantity, source)
     return await record_movement(
@@ -229,6 +238,7 @@ async def finish_in_use(
         before=before,
         movement=movement,
         quantity=quantity,
+        anomaly=anomaly,
     )
 
 
@@ -428,25 +438,39 @@ async def complete_available_direct(
     source: ItemUpholsteryRequirementSourceEnum,
     *,
     movement: InventoryMovementContext,
+    allow_short_stock: bool = False,
 ) -> UpholsteryInventoryHistoryRecord:
     """
     Atomic combine of consume + finish for AVAILABLE → COMPLETED (skips IN_USE).
     Decrements stored and in_need by same quantity — net unchanged, no condition re-eval.
-    Guard: raises ValidationError if stored would go negative.
+    Guard: raises ValidationError if stored would go negative — unless ``allow_short_stock``,
+    which floors stored at 0, marks the ledger row and re-evaluates the condition (the books
+    held less than was used; a recount corrects it).
     """
     inv = await _load_inventory(session, workspace_id, upholstery_inventory_id)
     before = BucketSnapshot.of(inv)
     new_stored = (inv.current_stored_amount_meters or Decimal("0")) - quantity
+    stored_clamped = False
     if new_stored < Decimal("0"):
-        raise ValidationError(
-            "Not enough upholstery in stored inventory to complete directly — "
-            "stock may have changed since availability was confirmed."
-        )
+        if not allow_short_stock:
+            raise ValidationError(
+                "Not enough upholstery in stored inventory to complete directly — "
+                "stock may have changed since availability was confirmed."
+            )
+        new_stored = Decimal("0")
+        stored_clamped = True
     inv.current_stored_amount_meters = new_stored
     inv.current_amount_in_need_meters, clamped = _reduce_need(
         inv.current_amount_in_need_meters, quantity
     )
     _add_used_totals(inv, quantity, source)
+    if stored_clamped:
+        _reevaluate_condition(inv)
+    anomaly = None
+    if stored_clamped:
+        anomaly = ANOMALY_STORED_CLAMPED
+    elif clamped:
+        anomaly = ANOMALY_IN_NEED_CLAMPED
     return await record_movement(
         session,
         inv,
@@ -454,7 +478,7 @@ async def complete_available_direct(
         before=before,
         movement=movement,
         quantity=quantity,
-        anomaly=ANOMALY_IN_NEED_CLAMPED if clamped else None,
+        anomaly=anomaly,
     )
 
 
