@@ -23,6 +23,10 @@ build/
 
 migration_reports/
 
+# Shopify custom.* -> measurements.* migration (run 2026-12-09): kept locally only
+app/scripts/backfill/shopify_measurements/
+app/tests/unit/scripts/test_shopify_measurements_parsing.py
+
 # Local secrets
 /secretes
 # Access token written by tests/bootstrap_tests/01_seed_identity.sh
