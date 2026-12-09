@@ -4,8 +4,12 @@ from collections.abc import Mapping
 import json
 
 
-# Product sync reads and writes product metafields in this namespace only.
+# Product sync's default metafield namespace. A metafield in another
+# namespace is addressed as "<namespace>.<key>" (Shopify keys cannot contain
+# a dot), so a bare key keeps meaning custom.<key> for every existing caller.
 METAFIELD_NAMESPACE = "custom"
+# Namespaces the product sync form reads back from an existing product.
+PRODUCT_SYNC_METAFIELD_NAMESPACES = ("custom", "measurements")
 DEFAULT_CREATE_PRODUCT_STATUS = "DRAFT"
 
 _WEIGHT_UNIT_MAP = {
@@ -14,6 +18,16 @@ _WEIGHT_UNIT_MAP = {
     "lb": "POUNDS",
     "oz": "OUNCES",
 }
+
+
+def split_metafield_identifier(raw: str) -> tuple[str, str] | None:
+    """"measurements.height" -> ("measurements", "height"); "color" -> ("custom", "color")."""
+    namespace, dot, key = raw.rpartition(".")
+    if not dot:
+        return METAFIELD_NAMESPACE, raw
+    if not namespace.strip() or not key.strip():
+        return None
+    return namespace.strip(), key.strip()
 
 
 def build_normalized_product_sync_payload(
@@ -56,8 +70,10 @@ def build_normalized_product_sync_payload(
     metafields = []
     for key, value in ((item.get("metafields") or {}) or {}).items():
         cleaned_key = _clean_str(key)
-        if cleaned_key is None:
+        identifier = split_metafield_identifier(cleaned_key) if cleaned_key else None
+        if identifier is None:
             continue
+        namespace, bare_key = identifier
         metafield_type = "single_line_text_field"
         metafield_value = value
         if isinstance(value, Mapping) and ("type" in value or "value" in value):
@@ -65,19 +81,21 @@ def build_normalized_product_sync_payload(
             metafield_value = value.get("value")
         metafields.append(
             {
-                "key": cleaned_key,
+                "namespace": namespace,
+                "key": bare_key,
                 "type": metafield_type,
                 "value": _stringify_metafield_value(metafield_value),
             }
         )
 
-    metafield_keys = {metafield["key"] for metafield in metafields}
+    metafield_identifiers = {(metafield["namespace"], metafield["key"]) for metafield in metafields}
     metafields_delete = []
     for key in item.get("metafields_to_delete") or []:
         cleaned_key = _clean_str(key)
-        if cleaned_key is None or cleaned_key in metafield_keys:
+        split = split_metafield_identifier(cleaned_key) if cleaned_key else None
+        if split is None or split in metafield_identifiers:
             continue
-        identifier = {"namespace": METAFIELD_NAMESPACE, "key": cleaned_key}
+        identifier = {"namespace": split[0], "key": split[1]}
         if identifier not in metafields_delete:
             metafields_delete.append(identifier)
 

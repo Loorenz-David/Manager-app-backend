@@ -38,8 +38,8 @@ def test_build_normalized_product_sync_payload_applies_defaults_and_nested_varia
         },
     }
     assert payload["metafields"] == [
-        {"key": "origin", "type": "single_line_text_field", "value": "warehouse-1"},
-        {"key": "priority", "type": "single_line_text_field", "value": "2"},
+        {"namespace": "custom", "key": "origin", "type": "single_line_text_field", "value": "warehouse-1"},
+        {"namespace": "custom", "key": "priority", "type": "single_line_text_field", "value": "2"},
     ]
 
 
@@ -104,15 +104,43 @@ def test_build_normalized_product_sync_payload_allows_per_metafield_type() -> No
 
     assert payload["metafields"] == [
         {
+            "namespace": "custom",
             "key": "widthcm",
             "type": "dimension",
             "value": '{"value":120,"unit":"CENTIMETERS"}',
         },
         {
+            "namespace": "custom",
             "key": "origin",
             "type": "single_line_text_field",
             "value": "warehouse-1",
         },
+    ]
+
+
+@pytest.mark.unit
+def test_build_normalized_product_sync_payload_addresses_other_namespaces_with_a_dot() -> None:
+    payload = build_normalized_product_sync_payload(
+        {
+            "title": "Table",
+            "metafields": {
+                "measurements.height": {"type": "number_decimal", "value": "74.5"},
+                "measurements.extensions": {"type": "list.number_decimal", "value": ["50", "50"]},
+                "totalheight": "74.5 cm",
+            },
+            "metafields_to_delete": ["measurements.depth", "totaldepth", "measurements.height", ".bad", "x."],
+        }
+    )
+
+    assert payload["metafields"] == [
+        {"namespace": "measurements", "key": "height", "type": "number_decimal", "value": "74.5"},
+        {"namespace": "measurements", "key": "extensions", "type": "list.number_decimal", "value": '["50","50"]'},
+        {"namespace": "custom", "key": "totalheight", "type": "single_line_text_field", "value": "74.5 cm"},
+    ]
+    # measurements.height is being set, so it is not also deleted; malformed ids are dropped.
+    assert payload["metafields_delete"] == [
+        {"namespace": "measurements", "key": "depth"},
+        {"namespace": "custom", "key": "totaldepth"},
     ]
 
 

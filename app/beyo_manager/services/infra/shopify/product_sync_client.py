@@ -7,6 +7,7 @@ from typing import Any
 from beyo_manager.domain.shopify.product_sync_payloads import (
     DEFAULT_CREATE_PRODUCT_STATUS,
     METAFIELD_NAMESPACE,
+    PRODUCT_SYNC_METAFIELD_NAMESPACES,
 )
 from beyo_manager.errors.external_service import (
     ShopifyGraphQLNonRetryableError,
@@ -215,7 +216,7 @@ query GetProductCore($id: ID!) {
 """
 
 GET_PRODUCT_SNAPSHOT_QUERY = """
-query GetProductSnapshot($id: ID!, $namespace: String!, $metafieldsFirst: Int!, $levelsFirst: Int!) {
+query GetProductSnapshot($id: ID!, $metafieldsFirst: Int!, $levelsFirst: Int!) {
   product(id: $id) {
     id
     title
@@ -244,19 +245,29 @@ query GetProductSnapshot($id: ID!, $namespace: String!, $metafieldsFirst: Int!, 
         }
       }
     }
-    metafields(first: $metafieldsFirst, namespace: $namespace) {
-      nodes {
-        key
-        type
-        value
-        definition {
-          id
-        }
-      }
-    }
+__SNAPSHOT_METAFIELD_SELECTIONS__
   }
 }
 """
+
+# One aliased metafields(...) selection per namespace the form reads back.
+GET_PRODUCT_SNAPSHOT_QUERY = GET_PRODUCT_SNAPSHOT_QUERY.replace(
+    "__SNAPSHOT_METAFIELD_SELECTIONS__",
+    "\n".join(
+        f"""    metafields_{namespace}: metafields(first: $metafieldsFirst, namespace: "{namespace}") {{
+      nodes {{
+        namespace
+        key
+        type
+        value
+        definition {{
+          id
+        }}
+      }}
+    }}"""
+        for namespace in PRODUCT_SYNC_METAFIELD_NAMESPACES
+    ),
+)
 
 DELETE_METAFIELDS_MUTATION = """
 mutation DeleteMetafields($metafields: [MetafieldIdentifierInput!]!) {
@@ -557,7 +568,7 @@ async def set_shopify_product_metafields(
                 "metafields": [
                     {
                         "ownerId": shopify_product_id,
-                        "namespace": METAFIELD_NAMESPACE,
+                        "namespace": metafield.get("namespace") or METAFIELD_NAMESPACE,
                         "key": metafield["key"],
                         "type": metafield["type"],
                         "value": metafield["value"],
@@ -625,7 +636,6 @@ async def get_shopify_product_snapshot(
         query=GET_PRODUCT_SNAPSHOT_QUERY,
         variables={
             "id": shopify_product_id,
-            "namespace": METAFIELD_NAMESPACE,
             "metafieldsFirst": _SNAPSHOT_METAFIELDS_FIRST,
             "levelsFirst": _SNAPSHOT_INVENTORY_LEVELS_FIRST,
         },
@@ -659,15 +669,21 @@ async def get_shopify_product_snapshot(
         )
         if isinstance(available, int):
             inventory.append({"location_id": location_id, "quantity": available})
+    metafield_nodes = [
+        node
+        for namespace in PRODUCT_SYNC_METAFIELD_NAMESPACES
+        for node in (product.get(f"metafields_{namespace}") or {}).get("nodes") or []
+    ]
     metafields = [
         {
+            "namespace": _clean_str((node or {}).get("namespace")) or METAFIELD_NAMESPACE,
             "key": node.get("key"),
             "type": node.get("type"),
             "value": node.get("value"),
             # The form identifies a metafield field by its definition id.
             "definition_id": _clean_str((node.get("definition") or {}).get("id")),
         }
-        for node in (product.get("metafields") or {}).get("nodes") or []
+        for node in metafield_nodes
         if _clean_str((node or {}).get("key")) is not None
     ]
     return {

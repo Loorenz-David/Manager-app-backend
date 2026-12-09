@@ -257,7 +257,10 @@ async def test_set_shopify_product_metafields_uses_metafields_set(monkeypatch) -
         shop_domain="shop.myshopify.com",
         access_token_encrypted="encrypted-token",
         shopify_product_id="gid://shopify/Product/1",
-        metafields=[{"key": "origin", "type": "single_line_text_field", "value": "warehouse"}],
+        metafields=[
+            {"key": "origin", "type": "single_line_text_field", "value": "warehouse"},
+            {"namespace": "measurements", "key": "height", "type": "number_decimal", "value": "74.5"},
+        ],
     )
 
     assert "metafieldsSet(metafields: $metafields)" in captured["query"]
@@ -268,7 +271,14 @@ async def test_set_shopify_product_metafields_uses_metafields_set(monkeypatch) -
             "key": "origin",
             "type": "single_line_text_field",
             "value": "warehouse",
-        }
+        },
+        {
+            "ownerId": "gid://shopify/Product/1",
+            "namespace": "measurements",
+            "key": "height",
+            "type": "number_decimal",
+            "value": "74.5",
+        },
     ]
 
 
@@ -592,15 +602,27 @@ async def test_get_shopify_product_snapshot_maps_fields_inventory_and_metafields
                         }
                     ]
                 },
-                "metafields": {
+                "metafields_custom": {
                     "nodes": [
                         {
+                            "namespace": "custom",
                             "key": "material",
                             "type": "single_line_text_field",
                             "value": "oak",
                             "definition": {"id": "gid://shopify/MetafieldDefinition/9"},
                         },
                         {"key": "", "type": "single_line_text_field", "value": "ignored"},
+                    ]
+                },
+                "metafields_measurements": {
+                    "nodes": [
+                        {
+                            "namespace": "measurements",
+                            "key": "height",
+                            "type": "number_decimal",
+                            "value": "74.0",
+                            "definition": {"id": "gid://shopify/MetafieldDefinition/10"},
+                        },
                     ]
                 },
             }
@@ -614,7 +636,9 @@ async def test_get_shopify_product_snapshot_maps_fields_inventory_and_metafields
         shopify_product_id="gid://shopify/Product/1",
     )
 
-    assert calls[0]["variables"]["namespace"] == "custom"
+    assert "namespace" not in calls[0]["variables"]
+    assert 'metafields_custom: metafields(first: $metafieldsFirst, namespace: "custom")' in calls[0]["query"]
+    assert 'metafields_measurements: metafields(first: $metafieldsFirst, namespace: "measurements")' in calls[0]["query"]
     assert snapshot == {
         "shopify_product_id": "gid://shopify/Product/1",
         "title": "Chair",
@@ -624,11 +648,19 @@ async def test_get_shopify_product_snapshot_maps_fields_inventory_and_metafields
         "barcode": None,
         "metafields": [
             {
+                "namespace": "custom",
                 "key": "material",
                 "type": "single_line_text_field",
                 "value": "oak",
                 "definition_id": "gid://shopify/MetafieldDefinition/9",
-            }
+            },
+            {
+                "namespace": "measurements",
+                "key": "height",
+                "type": "number_decimal",
+                "value": "74.0",
+                "definition_id": "gid://shopify/MetafieldDefinition/10",
+            },
         ],
         "inventory": [{"location_id": "gid://shopify/Location/1", "quantity": 3}],
     }
