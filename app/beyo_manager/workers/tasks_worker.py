@@ -14,6 +14,9 @@ from beyo_manager.services.tasks.emails.handle_sync_email_threads_targeted impor
 from beyo_manager.services.tasks.emails.handle_send_email_messages import (
     handle_send_email_messages,
 )
+from beyo_manager.services.tasks.execution.prune_finished_execution_tasks import (
+    handle_execution_task_retention,
+)
 from beyo_manager.services.tasks.photography_activity.sweep_stale_activities import (
     handle_photography_activity_sweep,
 )
@@ -34,6 +37,7 @@ HANDLER_MAP = {
     TaskType.LOCATION_TRACKER_PUSH_LOCATIONS: handle_push_item_locations,
     TaskType.AUTO_CLOCK_OUT_OPEN_SHIFTS: handle_auto_clock_out_open_shifts,
     TaskType.PHOTOGRAPHY_ACTIVITY_SWEEP: handle_photography_activity_sweep,
+    TaskType.EXECUTION_TASK_RETENTION: handle_execution_task_retention,
     TaskType.CONNECTEAM_PROCESS_TIME_ACTIVITY: handle_connecteam_process_time_activity,
     TaskType.STOCK_REPORT_VERSION_ACTIVATION: handle_activate_stock_report_snapshot_version,
 }

@@ -18,6 +18,7 @@ class RecurringSchedulerTypeEnum(enum.Enum):
     PIN_TASK    = "pin_task"
     AUTO_CLOCK_OUT_OPEN_SHIFTS = "auto_clock_out_open_shifts"
     PHOTOGRAPHY_ACTIVITY_SWEEP = "photography_activity_sweep"
+    EXECUTION_TASK_RETENTION = "execution_task_retention"
 
 
 class RecurringSchedulerIntervalValueEnum(enum.Enum):

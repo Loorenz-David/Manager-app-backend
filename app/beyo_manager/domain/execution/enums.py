@@ -38,6 +38,7 @@ class TaskType(enum.Enum):
     RECURRING_PIN_TASK    = "recurring_pin_task"
     AUTO_CLOCK_OUT_OPEN_SHIFTS = "auto_clock_out_open_shifts"
     PHOTOGRAPHY_ACTIVITY_SWEEP = "photography_activity_sweep"
+    EXECUTION_TASK_RETENTION = "execution_task_retention"
 
     # Presence view-record tasks (enqueued by socket connect/disconnect handlers)
     RECORD_VIEW_START = "record_view_start"

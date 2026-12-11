@@ -42,6 +42,7 @@ RECURRING_TYPE_TO_TASK_TYPE: dict[RecurringSchedulerTypeEnum, TaskType] = {
     RecurringSchedulerTypeEnum.PIN_TASK:    TaskType.RECURRING_PIN_TASK,
     RecurringSchedulerTypeEnum.AUTO_CLOCK_OUT_OPEN_SHIFTS: TaskType.AUTO_CLOCK_OUT_OPEN_SHIFTS,
     RecurringSchedulerTypeEnum.PHOTOGRAPHY_ACTIVITY_SWEEP: TaskType.PHOTOGRAPHY_ACTIVITY_SWEEP,
+    RecurringSchedulerTypeEnum.EXECUTION_TASK_RETENTION: TaskType.EXECUTION_TASK_RETENTION,
 }
 
 
