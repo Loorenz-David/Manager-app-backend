@@ -1292,3 +1292,11 @@ No `archgraph_*` call; no new evidence, no re-anchor, no location findings, no s
 new service and router docstrings cite the contract by section (`§5.1`) and code by path +
 symbol; no line spans. The master-plan stage row I wrote is span-free. Mutation checks were
 located by exact source string, not by line.
+
+## 2026-12-11 — stage 2 (activity table, reconciler, in-session extractions), no graph call
+
+No `archgraph_*` call; no new evidence, no re-anchor, no location findings, no subagents. New
+docstrings anchor by path + symbol and cite the contract by section. The one place a line
+number was load-bearing is again the stock-report write-site registry (keyed by
+`(path, line)`): extracting `add_task_steps_in_session` moved two task-state writes and I
+re-keyed both entries. Mutation sites were located by exact source string.

@@ -92,5 +92,6 @@ This document lists all `CLIENT_ID_PREFIX` abbreviations used for client_id gene
 | WorkingSectionMembership | wsmem | wsmem_xxxxxxx |
 | WorkingSectionSupportedIssueType | wssit | wssit_xxxxxxx |
 | WorkingSectionDailyWorkStats | wsdws | wsdws_xxxxxxx |
+| PhotographyWorkerActivity | pwa | pwa_xxxxxxx |
 
 > **Note:** This map is auto-generated from the codebase. If you add a new table with a client_id, ensure to update this document accordingly.

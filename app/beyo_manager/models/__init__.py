@@ -184,3 +184,4 @@ from beyo_manager.models.tables.item_economics import item_cost_evaluation  # no
 from beyo_manager.models.tables.item_economics import item_cost_evaluation_term  # noqa: F401
 from beyo_manager.models.tables.item_economics import item_cost_result  # noqa: F401
 from beyo_manager.models.tables.item_economics import item_valuation  # noqa: F401
+from beyo_manager.models.tables.photography import photography_worker_activity  # noqa: F401

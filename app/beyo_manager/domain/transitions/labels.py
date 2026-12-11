@@ -142,6 +142,27 @@ _TRANSITION_REASONS: dict[str, dict] = {
         "requires_description": False,
         "is_system_managed": False,
     },
+    # Session Manager integration (owner decision D10). No catalog row ever existed, so
+    # `slug` is the member's own value, as for `forced_ready`. BLOCKER, for parity with
+    # `other_task_priority`, the auto-pause this generalises. The icons were uploaded by
+    # the owner; the file name `changed-active-item.webp` is the owner's spelling and is
+    # deliberately not the member value reversed.
+    TransitionReasonEnum.ACTIVE_ITEM_CHANGED.value: {
+        "name": "Changed active item",
+        "image_url": f"{_IMAGE_BASE}/changed-active-item.webp",
+        "pause_type": PauseTypeEnum.BLOCKER.value,
+        "slug": TransitionReasonEnum.ACTIVE_ITEM_CHANGED.value,
+        "requires_description": False,
+        "is_system_managed": False,
+    },
+    TransitionReasonEnum.SESSION_CONNECTION_LOST.value: {
+        "name": "Session connection lost",
+        "image_url": f"{_IMAGE_BASE}/session-connection-lost.webp",
+        "pause_type": PauseTypeEnum.BLOCKER.value,
+        "slug": TransitionReasonEnum.SESSION_CONNECTION_LOST.value,
+        "requires_description": False,
+        "is_system_managed": False,
+    },
 }
 
 # The lookup-entry shape, kept explicit so adding a field above cannot silently widen the

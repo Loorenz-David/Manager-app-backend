@@ -1,4 +1,4 @@
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -95,52 +95,90 @@ async def _assign_worker_to_step_in_session(
     return new_assignment
 
 
+@dataclass
+class StepAssignmentResult:
+    """What `assign_worker_to_step_in_session` did, for the caller to commit and dispatch."""
+
+    step: TaskStep
+    assignment: TaskStepAssignmentRecord
+    pending_events: list = field(default_factory=list)
+
+
 async def assign_worker_to_step(ctx: ServiceContext) -> dict:
     request = parse_assign_worker_to_step_request(ctx.incoming_data)
 
     async with maybe_begin(ctx.session):
-        step_result = await ctx.session.execute(
-            select(TaskStep).where(
-                TaskStep.workspace_id == ctx.workspace_id,
-                TaskStep.client_id == request.step_id,
-                TaskStep.task_id == request.task_id,
-                TaskStep.is_deleted.is_(False),
-            )
+        result = await assign_worker_to_step_in_session(
+            ctx, task_id=request.task_id, step_id=request.step_id, worker_id=request.worker_id
         )
-        step = step_result.scalar_one_or_none()
-        if step is None:
-            raise NotFound("Task step not found.")
 
+    await event_bus.dispatch(result.pending_events)
+    return {"assignment_id": result.assignment.client_id, "worker_id": result.step.assigned_worker_id}
+
+
+async def assign_worker_to_step_in_session(
+    ctx: ServiceContext,
+    *,
+    task_id: str,
+    step_id: str,
+    worker_id: str,
+    now: datetime | None = None,
+) -> StepAssignmentResult:
+    """Assign a worker to a step, inside the caller's transaction.
+
+    The one implementation behind `assign_worker_to_step` and every other caller that
+    reassigns a step on a worker's behalf (the Session Manager integration, owner decision
+    D15). The worker is notified unless they assigned themselves.
+
+    It opens no transaction and dispatches nothing: the caller owns `maybe_begin` and must
+    `event_bus.dispatch(result.pending_events)` after the commit.
+    """
+    step_result = await ctx.session.execute(
+        select(TaskStep).where(
+            TaskStep.workspace_id == ctx.workspace_id,
+            TaskStep.client_id == step_id,
+            TaskStep.task_id == task_id,
+            TaskStep.is_deleted.is_(False),
+        )
+    )
+    step = step_result.scalar_one_or_none()
+    if step is None:
+        raise NotFound("Task step not found.")
+
+    if now is None:
         now = datetime.now(timezone.utc)
-        new_assignment = await _assign_worker_to_step_in_session(
+    new_assignment = await _assign_worker_to_step_in_session(
+        session=ctx.session,
+        workspace_id=ctx.workspace_id,
+        step=step,
+        worker_id=worker_id,
+        user_id=ctx.user_id,
+        now=now,
+    )
+
+    if worker_id != ctx.user_id:
+        scalar_id, item_label = await resolve_scalar_and_item_label(ctx.session, step.task_id)
+        item_suffix = f" · {item_label}" if item_label else ""
+        task_ref = f"#{scalar_id}" if scalar_id is not None else "task"
+        await create_instant_task(
             session=ctx.session,
-            workspace_id=ctx.workspace_id,
-            step=step,
-            worker_id=request.worker_id,
-            user_id=ctx.user_id,
-            now=now,
+            task_type=TaskType.CREATE_NOTIFICATIONS,
+            payload=asdict(NotificationPayload(
+                notification_type="task_step_assigned",
+                user_ids=[worker_id],
+                title="Step assigned to you",
+                body=f'"{step.working_section_name_snapshot or "step"}" · {task_ref}{item_suffix}',
+                entity_type="task_step",
+                entity_client_id=step.client_id,
+                task_client_id=step.task_id,
+                exclude_viewing=[],
+            )),
         )
 
-        if request.worker_id != ctx.user_id:
-            scalar_id, item_label = await resolve_scalar_and_item_label(ctx.session, step.task_id)
-            item_suffix = f" · {item_label}" if item_label else ""
-            task_ref = f"#{scalar_id}" if scalar_id is not None else "task"
-            await create_instant_task(
-                session=ctx.session,
-                task_type=TaskType.CREATE_NOTIFICATIONS,
-                payload=asdict(NotificationPayload(
-                    notification_type="task_step_assigned",
-                    user_ids=[request.worker_id],
-                    title="Step assigned to you",
-                    body=f'"{step.working_section_name_snapshot or "step"}" · {task_ref}{item_suffix}',
-                    entity_type="task_step",
-                    entity_client_id=step.client_id,
-                    task_client_id=step.task_id,
-                    exclude_viewing=[],
-                )),
-            )
-
-    await event_bus.dispatch([
-        build_workspace_event(step, "task:step-assigned", extra={"user_id": step.assigned_worker_id}),
-    ])
-    return {"assignment_id": new_assignment.client_id, "worker_id": step.assigned_worker_id}
+    return StepAssignmentResult(
+        step=step,
+        assignment=new_assignment,
+        pending_events=[
+            build_workspace_event(step, "task:step-assigned", extra={"user_id": step.assigned_worker_id}),
+        ],
+    )

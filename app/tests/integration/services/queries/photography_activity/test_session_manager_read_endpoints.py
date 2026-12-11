@@ -7,7 +7,7 @@ Every test seeds its own workspace and asserts only on it.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from uuid import uuid4
 
 import pytest
@@ -20,15 +20,13 @@ from beyo_manager.domain.images.enums import (
 )
 from beyo_manager.domain.items.enums import ItemMajorCategoryEnum, ItemUpholsterySourceEnum
 from beyo_manager.domain.pause_reasons.enums import PauseTypeEnum
-from beyo_manager.domain.roles.enums import RoleNameEnum
 from beyo_manager.domain.task_steps.enums import TaskStepStateEnum
-from beyo_manager.domain.tasks.enums import TaskItemRoleEnum, TaskStateEnum, TaskTypeEnum
+from beyo_manager.domain.tasks.enums import TaskStateEnum
 from beyo_manager.errors.not_found import NotFound
 from beyo_manager.errors.permissions import SessionManagerAuthError
 from beyo_manager.errors.validation import ConflictError, ValidationError
 from beyo_manager.models.tables.images.image import Image
 from beyo_manager.models.tables.images.image_link import ImageLink
-from beyo_manager.models.tables.items.item import Item
 from beyo_manager.models.tables.items.item_category import ItemCategory
 from beyo_manager.models.tables.items.item_upholstery import ItemUpholstery
 from beyo_manager.models.tables.pause_reasons.pause_reason import PauseReason
@@ -36,18 +34,6 @@ from beyo_manager.models.tables.pause_reasons.pause_reason_user_link import Paus
 from beyo_manager.models.tables.pause_reasons.pause_reason_working_section_link import (
     PauseReasonWorkingSectionLink,
 )
-from beyo_manager.models.tables.roles.workspace_role import WorkspaceRole
-from beyo_manager.models.tables.tasks.task import Task
-from beyo_manager.models.tables.tasks.task_item import TaskItem
-from beyo_manager.models.tables.tasks.task_step import TaskStep
-from beyo_manager.models.tables.users.user import User
-from beyo_manager.models.tables.working_sections.working_section import WorkingSection
-from beyo_manager.models.tables.working_sections.working_section_membership import (
-    WorkingSectionMembership,
-)
-from beyo_manager.models.tables.workspaces.workspace import Workspace
-from beyo_manager.models.tables.workspaces.workspace_membership import WorkspaceMembership
-from beyo_manager.services.context import ServiceContext
 from beyo_manager.services.queries.photography_activity._common import PhotographySectionUnresolved
 from beyo_manager.services.queries.photography_activity.get_photography_item_status import (
     get_photography_item_status,
@@ -59,116 +45,27 @@ from beyo_manager.services.queries.photography_activity.list_photography_pause_r
 from beyo_manager.services.queries.session_manager.search_items import (
     search_items_for_session_manager,
 )
-from tests.fixtures.phase2_row_factories import adopt_or_create_role
+from tests.fixtures.session_manager_world import (
+    NOW,
+    seed_item,
+    seed_member,
+    seed_step,
+    seed_task,
+    seed_world,
+    sm_ctx,
+)
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
-KEY = "sm-test-key"
-NOW = datetime.now(timezone.utc)
+_world = seed_world
+_member = seed_member
+_item = seed_item
+_task = seed_task
+_ctx = sm_ctx
 
 
-# --------------------------------------------------------------------------- seeding
-
-
-class World:
-    def __init__(self, workspace, admin, photography, other_section):
-        self.workspace = workspace
-        self.admin = admin
-        self.photography = photography
-        self.other_section = other_section
-
-    @property
-    def ws(self) -> str:
-        return self.workspace.client_id
-
-
-async def _world(db_session, monkeypatch, *, with_photography: bool = True) -> World:
-    suffix = uuid4().hex[:8]
-    admin = User(username=f"adm-{suffix}", email=f"adm-{suffix}@example.com", password="x")
-    workspace = Workspace(name=f"sm-{suffix}")
-    db_session.add_all([admin, workspace])
-    await db_session.flush()
-    photography = None
-    if with_photography:
-        photography = WorkingSection(workspace_id=workspace.client_id, name=" Photography ", created_by_id=admin.client_id)
-        db_session.add(photography)
-    other = WorkingSection(workspace_id=workspace.client_id, name="restoration", created_by_id=admin.client_id)
-    db_session.add(other)
-    await db_session.flush()
-    monkeypatch.setattr(settings, "manager_api_key_to_session_manager_app", KEY)
-    monkeypatch.setattr(settings, "session_manager_workspace_id", workspace.client_id)
-    return World(workspace, admin, photography, other)
-
-
-async def _member(db_session, world: World, username: str, *, active=True, sections=(), removed_sections=()):
-    user = User(username=username, email=f"{username}-{uuid4().hex[:6]}@example.com", password="x")
-    db_session.add(user)
-    await db_session.flush()
-    role = await adopt_or_create_role(db_session, RoleNameEnum.WORKER)
-    workspace_role = WorkspaceRole(workspace_id=world.ws, role_id=role.client_id)
-    db_session.add(workspace_role)
-    await db_session.flush()
-    db_session.add(
-        WorkspaceMembership(
-            user_id=user.client_id, workspace_id=world.ws,
-            workspace_role_id=workspace_role.client_id, is_active=active,
-        )
-    )
-    for section in sections:
-        db_session.add(WorkingSectionMembership(
-            workspace_id=world.ws, working_section_id=section.client_id, user_id=user.client_id,
-            assigned_at=NOW, assigned_by_id=world.admin.client_id,
-        ))
-    for section in removed_sections:
-        db_session.add(WorkingSectionMembership(
-            workspace_id=world.ws, working_section_id=section.client_id, user_id=user.client_id,
-            assigned_at=NOW - timedelta(days=2), assigned_by_id=world.admin.client_id,
-            removed_at=NOW - timedelta(days=1), removed_by_id=world.admin.client_id,
-        ))
-    await db_session.flush()
-    return user
-
-
-async def _item(db_session, world: World, *, sku=None, article_number=None, deleted=False, **extra) -> Item:
-    item = Item(workspace_id=world.ws, sku=sku, article_number=article_number, is_deleted=deleted, **extra)
-    db_session.add(item)
-    await db_session.flush()
-    return item
-
-
-async def _task(db_session, world: World, item: Item, state: TaskStateEnum, *, created_at=None) -> Task:
-    task = Task(
-        workspace_id=world.ws,
-        task_scalar_id=int(uuid4().hex[:7], 16),
-        task_type=TaskTypeEnum.INTERNAL,
-        state=state,
-        created_by_id=world.admin.client_id,
-    )
-    if created_at is not None:
-        task.created_at = created_at
-    db_session.add(task)
-    await db_session.flush()
-    db_session.add(TaskItem(
-        workspace_id=world.ws, task_id=task.client_id, item_id=item.client_id,
-        role=TaskItemRoleEnum.PRIMARY, created_by_id=world.admin.client_id,
-    ))
-    await db_session.flush()
-    return task
-
-
-async def _step(db_session, world: World, task: Task, section, state: TaskStepStateEnum) -> TaskStep:
-    step = TaskStep(
-        workspace_id=world.ws, task_id=task.client_id, working_section_id=section.client_id,
-        working_section_name_snapshot=section.name, state=state, created_by_id=world.admin.client_id,
-    )
-    db_session.add(step)
-    await db_session.flush()
-    return step
-
-
-def _ctx(db_session, key: str | None = KEY, **incoming) -> ServiceContext:
-    headers = {} if key is None else {"x-api-key": key}
-    return ServiceContext(identity={}, incoming_data={"headers": headers, **incoming}, session=db_session)
+async def _step(db_session, world, task, section, state):
+    return await seed_step(db_session, world, task, section, state)
 
 
 async def _search(db_session, **params) -> dict:

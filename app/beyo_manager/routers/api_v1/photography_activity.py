@@ -15,6 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from beyo_manager.models.database import get_db
 from beyo_manager.routers.http.response import build_err, build_ok
 from beyo_manager.services.context import ServiceContext
+from beyo_manager.services.commands.photography_activity.set_worker_activity import (
+    set_worker_activity,
+)
+from beyo_manager.services.queries.photography_activity.get_worker_activity import (
+    get_worker_activity,
+)
 from beyo_manager.services.queries.photography_activity.get_photography_item_status import (
     get_photography_item_status,
 )
@@ -69,3 +75,27 @@ async def route_get_photography_item_status(
         articleNumber=article_number,
         sku=sku,
     )
+
+
+@router.put("/workers/{worker_id}/activity")
+async def route_set_worker_activity(
+    worker_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+):
+    # The raw body goes to the service, which authenticates *before* parsing it, so a
+    # malformed body from an unauthenticated caller still gets the identical 401.
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    return await _respond(set_worker_activity, request, session, worker_id=worker_id, body=body)
+
+
+@router.get("/workers/{worker_id}/activity")
+async def route_get_worker_activity(
+    worker_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+):
+    return await _respond(get_worker_activity, request, session, worker_id=worker_id)

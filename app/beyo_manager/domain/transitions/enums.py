@@ -41,3 +41,11 @@ class TransitionReasonEnum(enum.Enum):
     # deleted, because nothing else may touch a deleted task's steps. A restore leaves the
     # step paused: the worker resumes it, exactly as after a case pause.
     TASK_DELETED = "task_deleted"
+    # The Session Manager integration paused the photographer's Photography step because
+    # the photographer left the session or switched to another item there (owner decision
+    # D10; intention §7.4). The instance rides on `description` ("switched to …",
+    # "left session"). Session Manager never sends or sees this value.
+    ACTIVE_ITEM_CHANGED = "active_item_changed"
+    # The integration's heartbeat sweeper paused the step (or closed the declared state)
+    # as of the last heartbeat, because Session Manager stopped calling (D7).
+    SESSION_CONNECTION_LOST = "session_connection_lost"

@@ -18,6 +18,14 @@ from beyo_manager.routers.api_v1 import photography_activity, session_manager_it
 pytestmark = pytest.mark.unit
 
 
+class _StubSession:
+    """No database: the key check refuses before any query. Reports an open transaction so
+    a command's `maybe_begin` joins instead of trying to begin one."""
+
+    def in_transaction(self) -> bool:
+        return True
+
+
 def _client(monkeypatch, run_service_result=None):
     app = FastAPI()
     app.include_router(session_manager_items.router, prefix="/api/v1/session-manager")
@@ -25,7 +33,7 @@ def _client(monkeypatch, run_service_result=None):
     captured: dict = {}
 
     async def _fake_get_db():
-        yield object()
+        yield _StubSession()
 
     app.dependency_overrides[get_db] = _fake_get_db
     if run_service_result is not None:
@@ -103,6 +111,49 @@ def test_an_unset_key_refuses_even_an_empty_header(monkeypatch):
     client, _ = _client(monkeypatch)
 
     response = client.get("/api/v1/photography/workers", headers={"X-API-KEY": ""})
+
+    assert response.status_code == 401
+    assert response.json() == {"error": "Unauthorized.", "ok": False}
+
+
+def test_put_activity_forwards_the_worker_and_the_raw_body(monkeypatch):
+    client, captured = _client(monkeypatch, SimpleNamespace(success=True, data={"applied": "started"}, error=None))
+    body = {"instanceId": "sm-a", "sequence": 3, "intent": "set", "activity": None}
+
+    response = client.put("/api/v1/photography/workers/usr_1/activity", json=body, headers={"X-API-KEY": "k"})
+
+    assert response.status_code == 200
+    assert captured["command"] == "set_worker_activity"
+    assert _forwarded(captured) == {"worker_id": "usr_1", "body": body}
+
+
+def test_put_activity_hands_malformed_json_to_the_service_as_none(monkeypatch):
+    client, captured = _client(monkeypatch, SimpleNamespace(success=True, data={}, error=None))
+
+    client.put(
+        "/api/v1/photography/workers/usr_1/activity",
+        content=b"{not json",
+        headers={"X-API-KEY": "k", "Content-Type": "application/json"},
+    )
+
+    assert _forwarded(captured) == {"worker_id": "usr_1", "body": None}
+
+
+def test_get_activity_forwards_the_worker(monkeypatch):
+    client, captured = _client(monkeypatch, SimpleNamespace(success=True, data={"activity": {}}, error=None))
+
+    client.get("/api/v1/photography/workers/usr_9/activity", headers={"X-API-KEY": "k"})
+
+    assert (captured["command"], _forwarded(captured)) == ("get_worker_activity", {"worker_id": "usr_9"})
+
+
+@pytest.mark.parametrize("method", ["put", "get"])
+def test_activity_routes_refuse_a_wrong_key_with_the_same_401(monkeypatch, method):
+    monkeypatch.setattr(settings, "manager_api_key_to_session_manager_app", "k")
+    monkeypatch.setattr(settings, "session_manager_workspace_id", "ws_configured")
+    client, _ = _client(monkeypatch)
+
+    response = getattr(client, method)("/api/v1/photography/workers/usr_1/activity", headers={"X-API-KEY": "nope"})
 
     assert response.status_code == 401
     assert response.json() == {"error": "Unauthorized.", "ok": False}

@@ -49,9 +49,9 @@ REGISTRY: dict[tuple[str, int], dict] = {
         "sync_functions": ["resolve_task"],
         "note": "S4",
     },
-    ("beyo_manager/services/commands/task_steps/add_task_steps.py", 166): {
+    ("beyo_manager/services/commands/task_steps/add_task_steps.py", 206): {
         "classification": TASK_WRITE,
-        "sync_functions": ["add_task_steps"],
+        "sync_functions": ["add_task_steps_in_session"],
         "note": "S7 (pending -> assigned)",
     },
     ("beyo_manager/services/commands/task_steps/remove_task_step.py", 231): {
@@ -175,9 +175,9 @@ REGISTRY: dict[tuple[str, int], dict] = {
         "sync_functions": ["transition_step_state_batch"],
         "note": "S2 (_apply_step_transition call)",
     },
-    ("beyo_manager/services/commands/task_steps/add_task_steps.py", 190): {
+    ("beyo_manager/services/commands/task_steps/add_task_steps.py", 230): {
         "classification": TASK_WRITE,
-        "sync_functions": ["add_task_steps"],
+        "sync_functions": ["add_task_steps_in_session"],
         "note": "S7 (maybe_reopen_task_to_working call)",
     },
     ("beyo_manager/services/commands/task_steps/remove_task_step.py", 235): {
