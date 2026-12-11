@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     location_tracker_timeout_seconds: float = Field(default=10.0, alias="LOCATION_TRACKER_TIMEOUT_SECONDS")
     manager_api_key_to_location_tracker_app: str | None = Field(default=None, alias="MANAGER_API_KEY_TO_LOCATION_TRACKER_APP")
     location_tracker_webhook_workspace_id: str | None = Field(default=None, alias="LOCATION_TRACKER_WEBHOOK_WORKSPACE_ID")
+    # Session Manager (the photography app): its own inbound key, same X-API-KEY header, and
+    # its own workspace setting (owner decisions D4, D13). Unset key = every call is a 401.
+    manager_api_key_to_session_manager_app: str | None = Field(default=None, alias="MANAGER_API_KEY_TO_SESSION_MANAGER_APP")
+    session_manager_workspace_id: str | None = Field(default=None, alias="SESSION_MANAGER_WORKSPACE_ID")
     stock_demand_webhook_timeout_ms: int = Field(default=5000, alias="STOCK_DEMAND_WEBHOOK_TIMEOUT_MS")
     # Log the inbound body of the Scanner stock webhooks. On by default: these
     # bodies are item categories and properties, never credentials, and they are

@@ -1285,3 +1285,10 @@ quoted test output and pytest tracebacks. The three research write-ups (`m1_lock
 numbers are load-bearing is the stock-report write-site registry test, which keys sites by
 `(path, line)`; stage 0 moved code and re-keyed eight entries. That is a test design choice,
 not graph evidence.
+
+## 2026-12-11 — stage 1 (Session Manager auth, item resolver, discovery and setup reads), no graph call
+
+No `archgraph_*` call; no new evidence, no re-anchor, no location findings, no subagents. The
+new service and router docstrings cite the contract by section (`§5.1`) and code by path +
+symbol; no line spans. The master-plan stage row I wrote is span-free. Mutation checks were
+located by exact source string, not by line.

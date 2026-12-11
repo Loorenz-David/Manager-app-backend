@@ -25,8 +25,10 @@ from beyo_manager.routers.api_v1 import (
     location_tracker_webhooks,
     notifications,
     pause_reasons,
+    photography_activity,
     pricing_api,
     reset,
+    session_manager_items,
     shopify,
     shopify_webhooks,
     sku_templates,
@@ -79,6 +81,10 @@ def register_v1_routers(app: FastAPI) -> None:
     app.include_router(notifications.router, prefix="/api/v1/notifications", tags=["notifications"])
     app.include_router(pause_reasons.router, prefix="/api/v1/pause-reasons", tags=["pause-reasons"])
     app.include_router(pricing_api.router, prefix="/api/v1/pricing", tags=["pricing-api"])
+    # Session Manager (photography app), X-API-KEY. Discovery is transitional (Central Domain
+    # replaces it); the photography surface is permanent.
+    app.include_router(session_manager_items.router, prefix="/api/v1/session-manager", tags=["session-manager"])
+    app.include_router(photography_activity.router, prefix="/api/v1/photography", tags=["photography"])
     app.include_router(sku_templates.router)
     app.include_router(
         working_sections.router,

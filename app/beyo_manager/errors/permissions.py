@@ -32,3 +32,13 @@ class PricingApiAuthError(DomainError):
 
     def __init__(self, message: str = "Unauthorized.") -> None:
         super().__init__(message)
+
+
+class SessionManagerAuthError(DomainError):
+    """Any refusal of Session Manager's API key. Always the same body — the cause is
+    logged by `verify_session_manager_request`, never returned."""
+
+    http_status = 401
+
+    def __init__(self, message: str = "Unauthorized.") -> None:
+        super().__init__(message)
