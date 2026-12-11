@@ -190,3 +190,159 @@ def test_item_posts_refuse_a_wrong_key_with_the_same_401(monkeypatch, path):
 
     assert response.status_code == 401
     assert response.json() == {"error": "Unauthorized.", "ok": False}
+
+
+# --- activity: a photographer's work keeps production awake ---------------------------------------------------
+# Handoff: docs/handoff/to_session_manager/SESSION_MANAGER_WAKE_AND_ACTIVITY_v1_20261211.md.
+
+from beyo_manager.routers.api_v1 import _session_manager_activity  # noqa: E402
+
+_EVENT = [{"app_scope": "session_manager", "source": "http"}]
+_ACTIVITY = "/api/v1/photography/workers/usr_1/activity"
+_ACTIVITY_BODY = {"instanceId": "sm-a", "sequence": 4, "intent": "heartbeat", "activity": None}
+
+
+def _recording(monkeypatch) -> list[dict]:
+    calls: list[dict] = []
+
+    async def _record(**kwargs):
+        calls.append(kwargs)
+        return True
+
+    monkeypatch.setattr(_session_manager_activity, "record_human_activity", _record)
+    return calls
+
+
+def _refusal(status: int):
+    from beyo_manager.errors.base import DomainError
+
+    class _Refusal(DomainError):
+        http_status = status
+
+    return SimpleNamespace(success=False, data=None, error=_Refusal("refused"))
+
+
+def _ok(data=None):
+    return SimpleNamespace(success=True, data=data if data is not None else {"anything": 1}, error=None)
+
+
+_READS = [
+    "/api/v1/session-manager/items/search?q=T3-2",
+    "/api/v1/photography/workers",
+    "/api/v1/photography/pause-reasons",
+    "/api/v1/photography/items/status?sku=S-1",
+    _ACTIVITY,
+]
+
+
+@pytest.mark.parametrize("path", _READS)
+@pytest.mark.parametrize("result", [_ok(), _refusal(404), _refusal(409)], ids=["ok", "404", "409"])
+def test_a_user_marked_read_records_session_manager_activity(monkeypatch, path, result):
+    calls = _recording(monkeypatch)
+    client, _ = _client(monkeypatch, result)
+
+    client.get(path, headers={"X-API-KEY": "k", "X-Beyo-Activity": "user"})
+
+    assert calls == _EVENT
+
+
+@pytest.mark.parametrize("path", _READS)
+@pytest.mark.parametrize("marker", [None, "background", "something-else"], ids=["unmarked", "background", "unknown"])
+def test_an_unmarked_or_background_read_records_nothing(monkeypatch, path, marker):
+    calls = _recording(monkeypatch)
+    client, _ = _client(monkeypatch, _ok())
+    headers = {"X-API-KEY": "k"} | ({"X-Beyo-Activity": marker} if marker else {})
+
+    response = client.get(path, headers=headers)
+
+    assert response.status_code == 200
+    assert calls == []
+
+
+@pytest.mark.parametrize("applied", ["started", "resumed", "switched", "paused", "unchanged", "stale_ignored"])
+@pytest.mark.parametrize("marker", [None, "user"], ids=["unmarked", "user"])
+def test_an_activity_put_that_leaves_manager_recording_records_activity(monkeypatch, applied, marker):
+    # Heartbeats included: a running session keeps production awake.
+    calls = _recording(monkeypatch)
+    client, _ = _client(monkeypatch, _ok({"applied": applied}))
+    headers = {"X-API-KEY": "k"} | ({"X-Beyo-Activity": marker} if marker else {})
+
+    client.put(_ACTIVITY, json=_ACTIVITY_BODY, headers=headers)
+
+    assert calls == _EVENT
+
+
+@pytest.mark.parametrize(
+    "result",
+    [_ok({"applied": "ended"}), _refusal(404), _refusal(409), _refusal(422), _refusal(500)],
+    ids=["ended", "404", "409-superseded", "422", "500"],
+)
+def test_an_activity_put_that_records_nothing_never_keeps_production_awake(monkeypatch, result):
+    calls = _recording(monkeypatch)
+    client, _ = _client(monkeypatch, result)
+
+    client.put(_ACTIVITY, json=_ACTIVITY_BODY, headers={"X-API-KEY": "k", "X-Beyo-Activity": "user"})
+
+    assert calls == []
+
+
+def test_a_background_activity_put_records_nothing(monkeypatch):
+    calls = _recording(monkeypatch)
+    client, _ = _client(monkeypatch, _ok({"applied": "unchanged"}))
+
+    client.put(_ACTIVITY, json=_ACTIVITY_BODY, headers={"X-API-KEY": "k", "X-Beyo-Activity": "background"})
+
+    assert calls == []
+
+
+_POSTS = ["/api/v1/photography/items/complete", "/api/v1/photography/items/mark-time-inaccurate"]
+
+
+@pytest.mark.parametrize("path", _POSTS)
+@pytest.mark.parametrize("marker", [None, "user"], ids=["unmarked", "user"])
+@pytest.mark.parametrize("result", [_ok({"result": "completed"}), _refusal(409)], ids=["ok", "409"])
+def test_an_item_post_records_activity_unless_marked_background(monkeypatch, path, marker, result):
+    calls = _recording(monkeypatch)
+    client, _ = _client(monkeypatch, result)
+    headers = {"X-API-KEY": "k"} | ({"X-Beyo-Activity": marker} if marker else {})
+
+    client.post(path, json={"workerId": "usr_1"}, headers=headers)
+
+    assert calls == _EVENT
+
+
+@pytest.mark.parametrize("path", _POSTS)
+def test_an_outbox_delivery_marked_background_records_nothing(monkeypatch, path):
+    calls = _recording(monkeypatch)
+    client, _ = _client(monkeypatch, _ok({"result": "already_completed"}))
+
+    client.post(path, json={"workerId": "usr_1"}, headers={"X-API-KEY": "k", "X-Beyo-Activity": "background"})
+
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "method, path",
+    [("get", "/api/v1/session-manager/items/search?sku=ABC-1"), ("get", "/api/v1/photography/workers"),
+     ("put", _ACTIVITY), ("post", _POSTS[0])],
+)
+def test_a_refused_key_records_nothing(monkeypatch, method, path):
+    monkeypatch.setattr(settings, "manager_api_key_to_session_manager_app", "k")
+    monkeypatch.setattr(settings, "session_manager_workspace_id", "ws_configured")
+    calls = _recording(monkeypatch)
+    client, _ = _client(monkeypatch)
+    kwargs = {"json": _ACTIVITY_BODY} if method != "get" else {}
+
+    response = getattr(client, method)(path, headers={"X-API-KEY": "nope", "X-Beyo-Activity": "user"}, **kwargs)
+
+    assert response.status_code == 401
+    assert calls == []
+
+
+def test_a_malformed_search_records_nothing(monkeypatch):
+    calls = _recording(monkeypatch)
+    client, _ = _client(monkeypatch, _refusal(422))
+
+    client.get("/api/v1/session-manager/items/search?q=T3", headers={"X-API-KEY": "k", "X-Beyo-Activity": "user"})
+
+    assert calls == []

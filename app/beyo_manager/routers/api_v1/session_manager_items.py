@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from beyo_manager.models.database import get_db
+from beyo_manager.routers.api_v1._session_manager_activity import record_session_manager_activity
 from beyo_manager.routers.http.response import build_err, build_ok
 from beyo_manager.services.context import ServiceContext
 from beyo_manager.services.queries.session_manager.search_items import (
@@ -37,4 +38,6 @@ async def route_search_items(
         session=session,
     )
     outcome = await run_service(search_items_for_session_manager, ctx)
-    return build_err(outcome.error) if not outcome.success else build_ok(outcome.data)
+    response = build_err(outcome.error) if not outcome.success else build_ok(outcome.data)
+    # A search the photographer typed (`X-Beyo-Activity: user`) keeps production awake.
+    return record_session_manager_activity(request, response)

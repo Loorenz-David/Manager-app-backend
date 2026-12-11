@@ -161,6 +161,11 @@ REGISTRY: dict[tuple[str, int], dict] = {
         "classification": NO_SYNC,
         "reason": "creation — no assignment can reference a task that does not exist yet (§5B)",
     },
+    ("scripts/session_manager_simulator.py", 220): {
+        "classification": NO_SYNC,
+        "reason": "creation, in the Session Manager simulator's seed of its own throwaway "
+        "database (beyo_sm_simulator) — no assignment can reference a task that does not exist yet",
+    },
     # ------------------------------------------------------------------
     # helper_call — calls to the 4 named functions (13 sites)
     # ------------------------------------------------------------------
