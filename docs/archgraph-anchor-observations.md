@@ -1318,3 +1318,9 @@ No `archgraph_*` call; no new evidence, no re-anchor, no location findings, no s
 Docstrings and the plan row anchor by path + symbol. Line numbers were load-bearing once
 more in the stock-report write-site registry (`(path, line)` keys): five `ExecutionTask`
 entries shifted by one line and were re-keyed.
+
+## 2026-12-11 — execution-task retention + stage 6 (simulator), no graph call
+
+No `archgraph_*` call; no new evidence, no re-anchor, no location findings, no subagents.
+Docstrings and the plan row anchor by path + symbol. The write-site registry's `(path, line)`
+keys needed the same five `ExecutionTask` entries re-keyed by one line again.
