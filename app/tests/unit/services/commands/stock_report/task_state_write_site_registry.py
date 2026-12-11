@@ -89,20 +89,16 @@ REGISTRY: dict[tuple[str, int], dict] = {
     ("beyo_manager/services/infra/execution/worker_base.py", 222): {"classification": NOT_TASK, "model": "ExecutionTask"},
     ("beyo_manager/services/infra/execution/worker_base.py", 236): {"classification": NOT_TASK, "model": "ExecutionTask"},
     ("beyo_manager/services/infra/execution/worker_base.py", 243): {"classification": NOT_TASK, "model": "ExecutionTask"},
-    ("beyo_manager/services/infra/schedulers/delayed_scheduler_runner.py", 117): {"classification": NOT_TASK, "model": "DelayedScheduler"},
-    ("beyo_manager/services/infra/schedulers/delayed_scheduler_runner.py", 126): {"classification": NOT_TASK, "model": "DelayedScheduler"},
-    ("beyo_manager/services/infra/schedulers/delayed_scheduler_runner.py", 150): {"classification": NOT_TASK, "model": "DelayedScheduler"},
-    ("beyo_manager/services/commands/task_steps/cancel_pending_step_completion.py", 46): {"classification": NOT_TASK, "model": "DelayedScheduler"},
-    ("beyo_manager/services/tasks/task_steps/finalize_pending_step_completion.py", 135): {"classification": NOT_TASK, "model": "TaskStep"},
+    ("beyo_manager/services/infra/schedulers/delayed_scheduler_runner.py", 116): {"classification": NOT_TASK, "model": "DelayedScheduler"},
+    ("beyo_manager/services/infra/schedulers/delayed_scheduler_runner.py", 125): {"classification": NOT_TASK, "model": "DelayedScheduler"},
+    ("beyo_manager/services/infra/schedulers/delayed_scheduler_runner.py", 149): {"classification": NOT_TASK, "model": "DelayedScheduler"},
     ("beyo_manager/services/commands/task_customer_coordination/complete_task_customer_coordination.py", 66): {"classification": NOT_TASK, "model": "TaskCustomerCoordination"},
     ("beyo_manager/services/commands/task_customer_coordination/fail_task_customer_coordination.py", 89): {"classification": NOT_TASK, "model": "TaskCustomerCoordination"},
     ("beyo_manager/services/commands/task_customer_coordination/_transition_coordination_to_coordinating_in_session.py", 28): {"classification": NOT_TASK, "model": "TaskCustomerCoordination"},
     ("beyo_manager/services/commands/task_steps/_upholstery_installation_side_effect.py", 176): {"classification": NOT_TASK, "model": "ItemUpholsteryRequirement"},
-    ("beyo_manager/services/commands/task_steps/transition_step_state.py", 311): {"classification": NOT_TASK, "model": "TaskStep"},
-    ("beyo_manager/services/commands/task_steps/transition_step_state.py", 394): {"classification": NOT_TASK, "model": "TaskStep"},
     ("beyo_manager/services/commands/task_steps/remove_task_step.py", 138): {"classification": NOT_TASK, "model": "TaskStep"},
-    ("beyo_manager/services/commands/task_steps/_step_transition_core.py", 159): {"classification": NOT_TASK, "model": "TaskStep"},
-    ("beyo_manager/services/commands/task_steps/_step_transition_core.py", 234): {"classification": NOT_TASK, "model": "TaskStep"},
+    ("beyo_manager/services/commands/task_steps/_step_transition_core.py", 158): {"classification": NOT_TASK, "model": "TaskStep"},
+    ("beyo_manager/services/commands/task_steps/_step_transition_core.py", 233): {"classification": NOT_TASK, "model": "TaskStep"},
     ("beyo_manager/services/commands/task_post_handling/_sync_post_handling_state_in_session.py", 54): {"classification": NOT_TASK, "model": "TaskPostHandling"},
     ("beyo_manager/services/commands/task_post_handling/complete_task_post_handling.py", 134): {"classification": NOT_TASK, "model": "TaskPostHandling"},
     ("beyo_manager/services/commands/cases/update_case_state.py", 29): {"classification": NOT_TASK, "model": "Case"},
@@ -168,15 +164,11 @@ REGISTRY: dict[tuple[str, int], dict] = {
     # ------------------------------------------------------------------
     # helper_call — calls to the 4 named functions (13 sites)
     # ------------------------------------------------------------------
-    ("beyo_manager/services/commands/task_steps/transition_step_state.py", 419): {
+    ("beyo_manager/services/commands/task_steps/transition_step_state.py", 194): {
         "classification": TASK_WRITE,
-        "sync_functions": ["transition_step_state"],
-        "note": "S1 (maybe_advance_task_to_working call)",
-    },
-    ("beyo_manager/services/commands/task_steps/transition_step_state.py", 430): {
-        "classification": TASK_WRITE,
-        "sync_functions": ["transition_step_state"],
-        "note": "S1 (maybe_evaluate_task_ready call)",
+        "sync_functions": ["transition_step_state_in_session"],
+        "note": "S1 (_apply_step_transition call: the core's maybe_advance_task_to_working / "
+        "maybe_evaluate_task_ready; since 2026-12-11 the single-step path calls the core)",
     },
     ("beyo_manager/services/commands/task_steps/transition_step_state_batch.py", 179): {
         "classification": TASK_WRITE,
@@ -193,17 +185,17 @@ REGISTRY: dict[tuple[str, int], dict] = {
         "sync_functions": ["remove_task_step", "remove_task_steps"],
         "note": "S8 (maybe_evaluate_task_ready call inside the shared helper)",
     },
-    ("beyo_manager/services/commands/task_steps/_step_transition_core.py", 258): {
+    ("beyo_manager/services/commands/task_steps/_step_transition_core.py", 257): {
         "classification": TASK_WRITE,
-        "sync_functions": ["force_task_ready", "transition_step_state_batch"],
+        "sync_functions": ["force_task_ready", "transition_step_state_batch", "transition_step_state_in_session"],
         "note": "the shared core's maybe_advance_task_to_working call — covered by "
-        "its two non-paused callers' own sync calls (S3, S2); the four "
+        "its three non-paused callers' own sync calls (S3, S2, S1); the four "
         "paused-driver callers never reach this branch (new_state=PAUSED is "
         "neither WORKING nor terminal)",
     },
-    ("beyo_manager/services/commands/task_steps/_step_transition_core.py", 263): {
+    ("beyo_manager/services/commands/task_steps/_step_transition_core.py", 262): {
         "classification": TASK_WRITE,
-        "sync_functions": ["force_task_ready", "transition_step_state_batch"],
+        "sync_functions": ["force_task_ready", "transition_step_state_batch", "transition_step_state_in_session"],
         "note": "the shared core's maybe_evaluate_task_ready call — same as above",
     },
     ("beyo_manager/services/commands/tasks/force_task_ready.py", 170): {
@@ -215,11 +207,6 @@ REGISTRY: dict[tuple[str, int], dict] = {
         "classification": TASK_WRITE,
         "sync_functions": ["force_task_ready"],
         "note": "S3 (maybe_evaluate_task_ready call, allow_stepless=True)",
-    },
-    ("beyo_manager/services/tasks/task_steps/finalize_pending_step_completion.py", 181): {
-        "classification": TASK_WRITE,
-        "sync_functions": ["handle_finalize_pending_step_completion"],
-        "note": "S9 (maybe_evaluate_task_ready call)",
     },
     ("beyo_manager/services/commands/cases/_case_created_step_pause.py", 133): {
         "classification": PAUSED_DRIVER,

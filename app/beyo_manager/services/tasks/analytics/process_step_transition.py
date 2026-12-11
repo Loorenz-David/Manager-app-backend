@@ -27,6 +27,9 @@ from beyo_manager.services.queries.analytics.reconcile_user_time import (
     reconcile_user_day_time,
 )
 from beyo_manager.services.commands.task_steps._settle_step_time import settle_step_time_totals
+from beyo_manager.services.commands.users._clock_worker_shift import (
+    load_open_worker_shift_for_update,
+)
 from beyo_manager.services.commands.users.reconcile_worker_shift_state import (
     reconcile_worker_shift_state,
 )
@@ -69,6 +72,17 @@ async def handle_process_step_transition(raw: dict, task_id: str) -> None:
 
         now = datetime.now(timezone.utc)
         closing_state = TaskStepStateEnum(payload.closing_state)
+
+        # Lock order (cross-command rule: shift row -> declared row -> step rows -> task).
+        # This handler writes the step's time totals below and reconciles the credited
+        # worker's shift afterwards; taking the shift lock only at the reconcile inverted the
+        # order clock-out, Connecteam, auto clock-out and declare_worker_state use (they hold
+        # the shift and then lock the worker's step rows), which could deadlock. Take it first.
+        # Re-entrant: the reconcile below re-selects the same row under this lock.
+        if payload.credited_user_id:
+            await load_open_worker_shift_for_update(
+                session, payload.workspace_id, payload.credited_user_id
+            )
 
         # TIME (concurrency-averaged). When a time-bearing record closed, recompute-and-SET
         # the credited worker's day from records (idempotent; batch time is averaged by real

@@ -57,9 +57,6 @@ from beyo_manager.services.commands.task_customer_coordination.fail_task_custome
 from beyo_manager.services.commands.task_steps.add_step_dependency import add_step_dependency
 from beyo_manager.services.commands.task_steps.add_task_steps import add_task_steps
 from beyo_manager.services.commands.task_steps.assign_worker_to_step import assign_worker_to_step
-from beyo_manager.services.commands.task_steps.cancel_pending_step_completion import (
-    cancel_pending_step_completion,
-)
 from beyo_manager.services.commands.task_steps.mark_step_time_inaccurate import mark_step_time_inaccurate
 from beyo_manager.services.commands.task_steps.remove_step_dependency import remove_step_dependency
 from beyo_manager.services.commands.task_steps.remove_task_step import (
@@ -1161,24 +1158,6 @@ async def route_transition_step_state_batch(
         session=session,
     )
     outcome = await run_service(transition_step_state_batch, ctx)
-    if not outcome.success:
-        return build_err(outcome.error)
-    return build_ok(outcome.data)
-
-
-@router.delete("/{task_id}/steps/{step_id}/pending-completion")
-async def route_cancel_pending_step_completion(
-    task_id: str,
-    step_id: str,
-    claims: dict = Depends(require_roles([ADMIN, MANAGER, WORKER])),
-    session: AsyncSession = Depends(get_db),
-):
-    ctx = ServiceContext(
-        incoming_data={"task_id": task_id, "step_id": step_id},
-        identity=claims,
-        session=session,
-    )
-    outcome = await run_service(cancel_pending_step_completion, ctx)
     if not outcome.success:
         return build_err(outcome.error)
     return build_ok(outcome.data)

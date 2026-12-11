@@ -166,9 +166,12 @@ def _patch_single_step_side_effects(monkeypatch) -> None:
     module = "beyo_manager.services.commands.task_steps.transition_step_state"
     monkeypatch.setattr(f"{module}.create_instant_task", _noop)
     monkeypatch.setattr(f"{module}.event_bus.dispatch", _noop)
-    monkeypatch.setattr(f"{module}.resolve_task_step_notification_targets", _no_targets)
     monkeypatch.setattr(f"{module}.resolve_task_notification_targets", _no_targets)
     monkeypatch.setattr(f"{module}.resolve_item_label_for_task", _noop)
+    # The per-step body (outbox task, step-pin recipients) runs in the shared core.
+    core = "beyo_manager.services.commands.task_steps._step_transition_core"
+    monkeypatch.setattr(f"{core}.create_instant_task", _noop)
+    monkeypatch.setattr(f"{core}.resolve_task_step_notification_targets", _no_targets)
 
 
 def _patch_core_side_effects(monkeypatch) -> None:

@@ -7,7 +7,6 @@ from beyo_manager.services.commands.task_steps.mark_step_time_inaccurate import 
 from beyo_manager.services.commands.task_steps.transition_step_state import (
     _completed_the_whole_task,
     _resolve_transition_credit_user_id,
-    _should_mark_latest_record_inaccurate,
 )
 
 
@@ -25,26 +24,6 @@ def test_transition_credit_uses_override_user():
     request = SimpleNamespace(credited_user_id="usr_credit")
 
     assert _resolve_transition_credit_user_id(ctx, request) == "usr_credit"
-
-
-@pytest.mark.unit
-def test_should_mark_latest_record_inaccurate_for_completed_transition():
-    request = SimpleNamespace(
-        mark_closing_record_inaccurate=True,
-        new_state=TaskStepStateEnum.COMPLETED,
-    )
-
-    assert _should_mark_latest_record_inaccurate(request, TaskStepStateEnum.WORKING) is True
-
-
-@pytest.mark.unit
-def test_should_not_mark_latest_record_inaccurate_for_non_completed_transition():
-    request = SimpleNamespace(
-        mark_closing_record_inaccurate=True,
-        new_state=TaskStepStateEnum.PAUSED,
-    )
-
-    assert _should_mark_latest_record_inaccurate(request, TaskStepStateEnum.WORKING) is False
 
 
 @pytest.mark.unit

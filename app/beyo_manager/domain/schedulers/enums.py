@@ -6,6 +6,8 @@ class DelayedSchedulerTypeEnum(enum.Enum):
     SEND_REPORT         = "send_report"
     REMINDER            = "reminder"
     BATCH_NOTIFICATION  = "batch_notification"
+    # Retired 2026-12-11 with the undo-after-complete feature: nothing creates or runs it.
+    # Kept because the Postgres enum type still carries the label (production holds no rows).
     PENDING_STEP_COMPLETION = "pending_step_completion"
     STOCK_REPORT_VERSION_ACTIVATION = "stock_report_version_activation"
 

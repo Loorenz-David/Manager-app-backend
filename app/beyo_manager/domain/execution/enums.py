@@ -27,6 +27,8 @@ class TaskType(enum.Enum):
     DELAYED_SEND_REPORT         = "delayed_send_report"
     DELAYED_REMINDER            = "delayed_reminder"
     DELAYED_BATCH_NOTIFICATION  = "delayed_batch_notification"
+    # Retired 2026-12-11 with the undo-after-complete feature: nothing enqueues or handles it.
+    # Kept because the Postgres enum type still carries the label (production holds no rows).
     DELAYED_STEP_COMPLETION     = "delayed_step_completion"
     STOCK_REPORT_VERSION_ACTIVATION = "stock_report_version_activation"
 

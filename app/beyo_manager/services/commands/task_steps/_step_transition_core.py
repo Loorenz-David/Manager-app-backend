@@ -1,22 +1,22 @@
-"""Shared per-step transition core.
+"""Shared per-step transition core — the ONE implementation of a step state change.
 
 DRIVERS (the canonical list — add here, not in each caller's docstring):
-  - `transition_step_state_batch`      :162
-  - `_clock_worker_shift`              :204
-  - `declare_worker_state`             :132
-  - `_case_created_step_pause`         :133
-  - `force_task_ready`                 :154
-  - `_pause_task_working_steps`        :67   (delete_task, restore_task)
+  - `transition_step_state_in_session` (single step: the worker-app/manager endpoint
+    `transition_step_state` and any in-transaction caller, e.g. the Session Manager integration)
+  - `transition_step_state_batch`
+  - `_clock_worker_shift`
+  - `declare_worker_state`
+  - `_case_created_step_pause`
+  - `force_task_ready`
+  - `_pause_task_working_steps`   (delete_task, restore_task)
 
-DRIFT NOTE: the per-step transition sub-processes here MIRROR two hand-maintained
-copies of the same body — `transition_step_state.transition_step_state` (the
-single-step endpoint, which does NOT call this core) and
-`finalize_pending_step_completion` (the deferred-completion worker, currently
-dormant). Three copies in total. Any change to the state-machine handling, record
-close/open, metrics accrual, the synchronous time settlement, terminal handling, task
-side-effects, or the PROCESS_STEP_TRANSITION outbox in one MUST be evaluated for the
-other two — they are intentionally kept in sync by convention
-(see docs/architecture/.../PLAN_batch_step_transition_20260623, Option B).
+There is no other copy. Until 2026-12-11 the single-step endpoint carried its own inline
+body and a dormant deferred-completion worker a third one, "kept in sync by convention";
+the endpoint now calls this core and the deferred-completion feature was removed. Change
+per-step behaviour HERE and it reaches every driver. Command-level work (acknowledgments,
+notifications, stock-report sync, upholstery settlement on a task-state change) stays with
+the driver, because a batch must run it once per command after its last write to
+`Task.state`; `transition_step_state_in_session` is the single-step owner of it.
 
 TRANSITION RULES: `_ALLOWED_TRANSITIONS` is single-sourced from `transition_step_state`
 and imported by the batch command, so those two cannot drift from each other. That
@@ -104,8 +104,7 @@ async def _apply_step_transition(
     effective_user_ids = list({ctx.user_id, credited_user_id})
     auto_paused_item: dict | None = None
 
-    # Auto-pause guard (one-active-step rule). Inert for batch-capable steps — kept for fidelity
-    # with the single endpoint so this core behaves identically if ever used for a non-batch step.
+    # Auto-pause guard (one-active-step rule). Inert for batch-capable steps.
     if new_state == TaskStepStateEnum.WORKING and not step.allows_batch_working:
         conflicting_record, conflicting_step = await fetch_open_user_working_record(
             ctx.session, effective_user_ids, ctx.workspace_id, exclude_step_id=step.client_id
@@ -273,8 +272,7 @@ async def _apply_step_transition(
 
     # TEMPORARY bridge: "upholstery installation" section steps auto-advance the
     # task's fabric requirement in lockstep. See _upholstery_installation_side_effect
-    # module docstring for scope. Mirrors the equivalent call in the single-step path
-    # (transition_step_state.py) — this core has no other hook for it.
+    # module docstring for scope.
     upholstery_events = await apply_upholstery_installation_side_effect(
         ctx.session,
         workspace_id=ctx.workspace_id,

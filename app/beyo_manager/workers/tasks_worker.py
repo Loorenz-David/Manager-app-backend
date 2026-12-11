@@ -14,9 +14,6 @@ from beyo_manager.services.tasks.emails.handle_sync_email_threads_targeted impor
 from beyo_manager.services.tasks.emails.handle_send_email_messages import (
     handle_send_email_messages,
 )
-from beyo_manager.services.tasks.task_steps.finalize_pending_step_completion import (
-    handle_finalize_pending_step_completion,
-)
 from beyo_manager.services.tasks.users.auto_clock_out_open_shifts import (
     handle_auto_clock_out_open_shifts,
 )
@@ -28,7 +25,6 @@ from beyo_manager.services.tasks.stock_report.handle_activate_stock_report_snaps
 )
 
 HANDLER_MAP = {
-    TaskType.DELAYED_STEP_COMPLETION: handle_finalize_pending_step_completion,
     TaskType.EMAIL_INBOX_SYNC: handle_email_inbox_sync,
     TaskType.EMAIL_SYNC_TARGETED: handle_sync_email_threads_targeted,
     TaskType.SEND_EMAIL_MESSAGES: handle_send_email_messages,

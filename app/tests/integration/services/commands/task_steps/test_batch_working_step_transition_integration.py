@@ -134,8 +134,13 @@ def _patch_transition_side_effects(monkeypatch) -> None:
         "beyo_manager.services.commands.task_steps.transition_step_state.event_bus.dispatch",
         _fake_dispatch,
     )
+    # The per-step body (outbox task, step-pin recipients) runs in the shared core.
     monkeypatch.setattr(
-        "beyo_manager.services.commands.task_steps.transition_step_state.resolve_task_step_notification_targets",
+        "beyo_manager.services.commands.task_steps._step_transition_core.create_instant_task",
+        _fake_create_instant_task,
+    )
+    monkeypatch.setattr(
+        "beyo_manager.services.commands.task_steps._step_transition_core.resolve_task_step_notification_targets",
         _fake_resolve_step_targets,
     )
     monkeypatch.setattr(
