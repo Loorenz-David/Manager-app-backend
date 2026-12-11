@@ -44,6 +44,10 @@ from beyo_manager.models.tables.items.item import Item
 from beyo_manager.models.tables.photography.photography_worker_activity import PhotographyWorkerActivity
 from beyo_manager.models.tables.tasks.task_step import TaskStep
 from beyo_manager.models.tables.working_sections.working_section import WorkingSection
+from beyo_manager.services.commands.photography_activity._connection_lost import (
+    heartbeat_expired,
+    stop_lost_activity,
+)
 from beyo_manager.services.commands.photography_activity._photography_step import take_step_for_photographer
 from beyo_manager.services.commands.photography_activity._request import (
     clear_target,
@@ -59,6 +63,7 @@ from beyo_manager.services.commands.task_steps.transition_step_state import (
 from beyo_manager.services.commands.users._clock_worker_shift import (
     clock_in_shift_for_user,
     close_stale_open_shift,
+    load_open_worker_shift_for_update,
 )
 from beyo_manager.services.commands.users.close_declared_worker_state import _close_open_declaration
 from beyo_manager.services.commands.users.declare_worker_state import (
@@ -234,6 +239,15 @@ async def set_worker_activity(ctx: ServiceContext) -> dict:
 
         locks = await lock_worker(ctx, worker_id)
         row, shift, now = locks.row, locks.shift, locks.now
+        # Silent for longer than the expiry: cut the time at the last heartbeat first, as
+        # the sweeper would (§6.5), before anything else reads or writes the shift.
+        if heartbeat_expired(row, now):
+            lost = await stop_lost_activity(ctx.session, row, shift, now)
+            effects.events.extend(lost.events)
+            effects.paused_step_ids.extend(lost.paused_step_ids)
+            if lost.shift_changed:
+                effects.shift_changed = True
+                shift = await load_open_worker_shift_for_update(ctx.session, ctx.workspace_id, worker_id)
         if request.intent == "set":
             # A shift past its work-day end is closed at that boundary first, as every
             # Manager shift command does (`declare_worker_state`, clock-in); the work this

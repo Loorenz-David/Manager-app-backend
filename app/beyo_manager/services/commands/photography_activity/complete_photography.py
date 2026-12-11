@@ -30,6 +30,10 @@ from beyo_manager.errors.not_found import NotFound
 from beyo_manager.errors.validation import ConflictError, ValidationError
 from beyo_manager.models.tables.tasks.task import Task
 from beyo_manager.models.tables.tasks.task_step import TaskStep
+from beyo_manager.services.commands.photography_activity._connection_lost import (
+    heartbeat_expired,
+    stop_lost_activity,
+)
 from beyo_manager.services.commands.photography_activity._photography_step import (
     NOT_OPEN_STEP_STATES,
     latest_completed_step_for_item,
@@ -53,6 +57,10 @@ from beyo_manager.services.commands.task_steps.transition_step_state import (
 from beyo_manager.services.commands.utils.transaction import maybe_begin
 from beyo_manager.services.context import ServiceContext
 from beyo_manager.services.infra.events import event_bus
+from beyo_manager.services.infra.events.worker_shift_realtime import (
+    emit_steps_paused,
+    emit_worker_shift_state,
+)
 from beyo_manager.services.infra.session_manager.auth import authenticate_session_manager
 from beyo_manager.services.queries.items.resolve_item_ref import parse_item_ref, resolve_item_ref
 from beyo_manager.services.queries.photography_activity._activity_state import (
@@ -99,6 +107,12 @@ async def complete_photography(ctx: ServiceContext) -> dict:
         worker_ctx, section = photographer.ctx, photographer.section
         locks = await lock_worker(ctx, body.workerId)
         row, now = locks.row, locks.now
+        lost = None
+        if heartbeat_expired(row, now):
+            # Cut an expired activity at its last heartbeat first (§6.5), so a completion
+            # never books the silent gap as Photography time.
+            lost = await stop_lost_activity(ctx.session, row, locks.shift, now)
+            events.extend(lost.events)
 
         item = await resolve_item_ref(ctx.session, ctx.workspace_id, ref)
         if item is None:
@@ -155,6 +169,9 @@ async def complete_photography(ctx: ServiceContext) -> dict:
 
     if events:
         await event_bus.dispatch(events)
+    if lost is not None and lost.shift_changed:
+        await emit_worker_shift_state(ctx.session, ctx.workspace_id, body.workerId)
+        await emit_steps_paused(ctx.workspace_id, lost.paused_step_ids)
     return response
 
 

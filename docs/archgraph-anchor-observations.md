@@ -1311,3 +1311,10 @@ Docstrings and the plan row anchor by path + symbol. Mutation sites by exact sou
 No `archgraph_*` call; no new evidence, no re-anchor, no location findings, no subagents.
 Docstrings and the plan row anchor by path + symbol and cite the contract by section.
 Mutation sites by exact source string.
+
+## 2026-12-11 — stage 5 (heartbeat sweeper), no graph call
+
+No `archgraph_*` call; no new evidence, no re-anchor, no location findings, no subagents.
+Docstrings and the plan row anchor by path + symbol. Line numbers were load-bearing once
+more in the stock-report write-site registry (`(path, line)` keys): five `ExecutionTask`
+entries shifted by one line and were re-keyed.

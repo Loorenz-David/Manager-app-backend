@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from beyo_manager.models.tables.photography.photography_worker_activity import PhotographyWorkerActivity
 from beyo_manager.models.tables.users.user import User
@@ -86,9 +87,16 @@ async def lock_worker(ctx: ServiceContext, worker_id: str) -> WorkerLocks:
     # close that one's records *before* they began (a check-constraint violation, measured
     # by the concurrency test). `max` keeps an explicit `now`.
     now = max(ctx.now, datetime.now(timezone.utc))
-    shift = await load_open_worker_shift_for_update(ctx.session, ctx.workspace_id, worker_id)
-    await _load_open_working_step_rows(ctx.session, ctx.workspace_id, worker_id)
+    shift = await lock_worker_time_records(ctx.session, ctx.workspace_id, worker_id)
     return WorkerLocks(row=row, shift=shift, now=now)
+
+
+async def lock_worker_time_records(session: AsyncSession, workspace_id: str, worker_id: str) -> UserShiftStateRecord | None:
+    """The rest of the M1 order once the activity row is held: the open shift, then the
+    worker's WORKING step rows. Returns the open shift."""
+    shift = await load_open_worker_shift_for_update(session, workspace_id, worker_id)
+    await _load_open_working_step_rows(session, workspace_id, worker_id)
+    return shift
 
 
 def end_pointer(row: PhotographyWorkerActivity, reason: str, now: datetime) -> None:

@@ -86,8 +86,12 @@ async def close_declared_worker_state(ctx: ServiceContext) -> dict:
     }
 
 
-async def _close_open_declaration(ctx: ServiceContext, user_id: str, now: datetime):
-    """Close the open declaration on the worker's current, in-day shift (lock held)."""
+async def _close_open_declaration(ctx: ServiceContext, user_id: str, now: datetime, *, by_system: bool = False):
+    """Close the open declaration on the worker's current, in-day shift (lock held).
+
+    `now` may lie in the past (the photography sweeper closes at the last heartbeat); the
+    reconcile then runs at that same time. `by_system=True` records no closer
+    (`closed_by_id = None`): nobody acted, the system stopped it (M3)."""
     open_declared = (
         await ctx.session.execute(
             select(UserDeclaredStateRecord)
@@ -103,7 +107,7 @@ async def _close_open_declaration(ctx: ServiceContext, user_id: str, now: dateti
         raise ConflictError(_NO_DECLARED_STATE)
 
     open_declared.exited_at = now
-    open_declared.closed_by_id = ctx.user_id
+    open_declared.closed_by_id = None if by_system else ctx.user_id
     reconcile_outcome = await reconcile_worker_shift_state(
         ctx.session,
         ctx.workspace_id,
@@ -118,7 +122,7 @@ async def _close_open_declaration(ctx: ServiceContext, user_id: str, now: dateti
         "workspace_id=%s user_id=%s actor_id=%s declared_record_id=%s",
         ctx.workspace_id,
         user_id,
-        ctx.user_id,
+        None if by_system else ctx.user_id,
         open_declared.client_id,
     )
     return open_declared, reconcile_outcome
