@@ -1266,3 +1266,22 @@ language. Revision 5 still anchors mostly by symbol; the few `file:line` citatio
 (`create_…version.py:129-130, 153-154`, `transition_step_state.py:211-251`) all resolved on this
 tree. My own r2 handoff again cites `file:line` densely, per the projection doctrine's "exact
 artifact and line" — the same source of the prose habit noted on 2026-09-27.
+
+## 2026-12-10 — research/planning: Session Manager integration (intention → assessment, master plan, contract), no graph call
+
+No `archgraph_*` call; no new evidence, no re-anchor, no location findings, no closing-work
+language. Three Explore subagents returned research with dense `file:line` citations unprompted
+(the briefs asked for "line numbers where helpful"; my wording invited it). The written assessment
+and master plan anchor by path + symbol only and say so in their headers; no line numbers were
+carried into the documents.
+
+## 2026-12-11 — mechanism inventory M1–M3 + stage 0 (step-transition reconciliation), no graph call
+
+No `archgraph_*` call; no new evidence, no re-anchor, no location findings. Two general-purpose
+subagents (M1 lock order, M3 backdated closes) were briefed "anchor every claim to file path +
+symbol" and complied: both reports anchored by path + symbol, with line numbers only inside
+quoted test output and pytest tracebacks. The three research write-ups (`m1_lock_order.md`,
+`m2_step_transition_copies.md`, `m3_backdated_closes.md`) are span-free. The one place line
+numbers are load-bearing is the stock-report write-site registry test, which keys sites by
+`(path, line)`; stage 0 moved code and re-keyed eight entries. That is a test design choice,
+not graph evidence.
