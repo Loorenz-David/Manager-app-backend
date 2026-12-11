@@ -157,3 +157,36 @@ def test_activity_routes_refuse_a_wrong_key_with_the_same_401(monkeypatch, metho
 
     assert response.status_code == 401
     assert response.json() == {"error": "Unauthorized.", "ok": False}
+
+
+@pytest.mark.parametrize(
+    "path, command",
+    [
+        ("/api/v1/photography/items/complete", "complete_photography"),
+        ("/api/v1/photography/items/mark-time-inaccurate", "mark_photography_time_inaccurate"),
+    ],
+)
+def test_item_posts_forward_the_raw_body_and_none_for_malformed_json(monkeypatch, path, command):
+    client, captured = _client(monkeypatch, SimpleNamespace(success=True, data={"result": "marked"}, error=None))
+    body = {"workerId": "usr_1", "item": {"sku": "S-1"}, "markTimeInaccurate": True}
+
+    response = client.post(path, json=body, headers={"X-API-KEY": "k"})
+    assert response.status_code == 200
+    assert (captured["command"], _forwarded(captured)) == (command, {"body": body})
+
+    client.post(path, content=b"{not json", headers={"X-API-KEY": "k", "Content-Type": "application/json"})
+    assert _forwarded(captured) == {"body": None}
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/v1/photography/items/complete", "/api/v1/photography/items/mark-time-inaccurate"]
+)
+def test_item_posts_refuse_a_wrong_key_with_the_same_401(monkeypatch, path):
+    monkeypatch.setattr(settings, "manager_api_key_to_session_manager_app", "k")
+    monkeypatch.setattr(settings, "session_manager_workspace_id", "ws_configured")
+    client, _ = _client(monkeypatch)
+
+    response = client.post(path, content=b"{not json", headers={"X-API-KEY": "nope"})
+
+    assert response.status_code == 401
+    assert response.json() == {"error": "Unauthorized.", "ok": False}

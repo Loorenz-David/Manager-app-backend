@@ -15,6 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from beyo_manager.models.database import get_db
 from beyo_manager.routers.http.response import build_err, build_ok
 from beyo_manager.services.context import ServiceContext
+from beyo_manager.services.commands.photography_activity.complete_photography import (
+    complete_photography,
+)
+from beyo_manager.services.commands.photography_activity.mark_photography_time_inaccurate import (
+    mark_photography_time_inaccurate,
+)
 from beyo_manager.services.commands.photography_activity.set_worker_activity import (
     set_worker_activity,
 )
@@ -43,6 +49,16 @@ async def _respond(command, request: Request, session: AsyncSession, **incoming)
     )
     outcome = await run_service(command, ctx)
     return build_err(outcome.error) if not outcome.success else build_ok(outcome.data)
+
+
+async def _json_body(request: Request):
+    """The raw JSON body, or None when it does not parse. The services authenticate
+    *before* parsing it, so a malformed body from an unauthenticated caller still gets the
+    identical 401."""
+    try:
+        return await request.json()
+    except ValueError:
+        return None
 
 
 @router.get("/workers")
@@ -83,13 +99,7 @@ async def route_set_worker_activity(
     request: Request,
     session: AsyncSession = Depends(get_db),
 ):
-    # The raw body goes to the service, which authenticates *before* parsing it, so a
-    # malformed body from an unauthenticated caller still gets the identical 401.
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
-    return await _respond(set_worker_activity, request, session, worker_id=worker_id, body=body)
+    return await _respond(set_worker_activity, request, session, worker_id=worker_id, body=await _json_body(request))
 
 
 @router.get("/workers/{worker_id}/activity")
@@ -99,3 +109,13 @@ async def route_get_worker_activity(
     session: AsyncSession = Depends(get_db),
 ):
     return await _respond(get_worker_activity, request, session, worker_id=worker_id)
+
+
+@router.post("/items/complete")
+async def route_complete_photography(request: Request, session: AsyncSession = Depends(get_db)):
+    return await _respond(complete_photography, request, session, body=await _json_body(request))
+
+
+@router.post("/items/mark-time-inaccurate")
+async def route_mark_photography_time_inaccurate(request: Request, session: AsyncSession = Depends(get_db)):
+    return await _respond(mark_photography_time_inaccurate, request, session, body=await _json_body(request))

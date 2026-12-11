@@ -28,14 +28,13 @@ pauses any other task work. Leaving it closes the declaration through
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from pydantic import ValidationError as PydanticValidationError
-from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import select
 
 from beyo_manager.domain.task_steps.enums import TaskStepStateEnum
 from beyo_manager.domain.transitions.enums import TransitionReasonEnum
@@ -43,22 +42,23 @@ from beyo_manager.errors.not_found import NotFound
 from beyo_manager.errors.validation import ConflictError, ValidationError
 from beyo_manager.models.tables.items.item import Item
 from beyo_manager.models.tables.photography.photography_worker_activity import PhotographyWorkerActivity
-from beyo_manager.models.tables.tasks.step_state_record import StepStateRecord
 from beyo_manager.models.tables.tasks.task_step import TaskStep
 from beyo_manager.models.tables.working_sections.working_section import WorkingSection
-from beyo_manager.services.commands.task_steps.add_task_steps import add_task_steps_in_session
-from beyo_manager.services.commands.task_steps.assign_worker_to_step import (
-    assign_worker_to_step_in_session,
+from beyo_manager.services.commands.photography_activity._photography_step import take_step_for_photographer
+from beyo_manager.services.commands.photography_activity._request import (
+    clear_target,
+    end_pointer,
+    load_photographer_context,
+    lock_worker,
 )
+from beyo_manager.services.commands.task_steps.add_task_steps import add_task_steps_in_session
 from beyo_manager.services.commands.task_steps.requests import AddTaskStepsRequest, StepInputItem
 from beyo_manager.services.commands.task_steps.transition_step_state import (
     transition_step_state_in_session,
 )
 from beyo_manager.services.commands.users._clock_worker_shift import (
-    _load_open_working_step_rows,
     clock_in_shift_for_user,
     close_stale_open_shift,
-    load_open_worker_shift_for_update,
 )
 from beyo_manager.services.commands.users.close_declared_worker_state import _close_open_declaration
 from beyo_manager.services.commands.users.declare_worker_state import (
@@ -86,10 +86,6 @@ from beyo_manager.services.queries.photography_activity._activity_state import (
     KIND_PHOTOGRAPHY_TASK,
     is_still_recording,
     serialize_activity_state,
-)
-from beyo_manager.services.queries.photography_activity._common import (
-    load_photographer,
-    resolve_photography_section,
 )
 from beyo_manager.services.queries.photography_activity.list_photography_pause_reasons import (
     eligible_photography_pause_reasons,
@@ -227,19 +223,8 @@ async def set_worker_activity(ctx: ServiceContext) -> dict:
         ctx = await authenticate_session_manager(ctx)
         worker_id = ctx.incoming_data.get("worker_id") or ""
         request = parse_activity_request(ctx.incoming_data.get("body"))
-        section = await resolve_photography_section(ctx.session, ctx.workspace_id)
-        worker = await load_photographer(ctx.session, ctx.workspace_id, worker_id, section.client_id)
-        # Every write acts as the photographer (M1: never a shared service user).
-        worker_ctx = replace(
-            ctx,
-            identity={
-                "user_id": worker.client_id,
-                "workspace_id": ctx.workspace_id,
-                "username": worker.username,
-            },
-            incoming_data={},
-        )
-        now = ctx.now
+        photographer = await load_photographer_context(ctx, worker_id)
+        section, worker_ctx = photographer.section, photographer.ctx
         logger.info(
             "photography_activity.request | workspace_id=%s worker_id=%s instance_id=%s "
             "sequence=%s intent=%s observed_at=%s",
@@ -247,14 +232,8 @@ async def set_worker_activity(ctx: ServiceContext) -> dict:
             request.intent, request.observed_at,
         )
 
-        row = await _lock_activity_row(ctx, worker_id, now)
-        # Read the clock again now that the lock is held. `ctx.now` was stamped when the
-        # request arrived; a request that waited behind another one for this worker would
-        # otherwise close that one's records *before* they began (a check-constraint
-        # violation, measured by the concurrency test). `max` keeps an explicit `now`.
-        now = max(now, datetime.now(timezone.utc))
-        shift = await load_open_worker_shift_for_update(ctx.session, ctx.workspace_id, worker_id)
-        await _load_open_working_step_rows(ctx.session, ctx.workspace_id, worker_id)
+        locks = await lock_worker(ctx, worker_id)
+        row, shift, now = locks.row, locks.shift, locks.now
         if request.intent == "set":
             # A shift past its work-day end is closed at that boundary first, as every
             # Manager shift command does (`declare_worker_state`, clock-in); the work this
@@ -268,7 +247,7 @@ async def set_worker_activity(ctx: ServiceContext) -> dict:
         # Manager may have stopped the activity without us (a manager paused or completed
         # the step, clock-out, task deleted): end the pointer. Manager's records stand.
         if row.kind is not None and not await is_still_recording(ctx.session, row):
-            _end_pointer(row, ENDED_CHANGED_IN_MANAGER, now)
+            end_pointer(row, ENDED_CHANGED_IN_MANAGER, now)
 
         applied = await _apply(worker_ctx, row, request, section, shift, now, effects)
         row.updated_at = now
@@ -284,46 +263,6 @@ async def set_worker_activity(ctx: ServiceContext) -> dict:
         await emit_worker_shift_state(ctx.session, ctx.workspace_id, worker_id)
     await emit_steps_paused(ctx.workspace_id, effects.paused_step_ids)
     return {"applied": applied, "activity": state}
-
-
-async def _lock_activity_row(ctx: ServiceContext, worker_id: str, now: datetime) -> PhotographyWorkerActivity:
-    """Create the worker's pointer row on first use, then lock it (the outermost lock)."""
-    await ctx.session.execute(
-        insert(PhotographyWorkerActivity)
-        .values(workspace_id=ctx.workspace_id, worker_id=worker_id, created_at=now, updated_at=now)
-        .on_conflict_do_nothing(constraint="uq_photography_worker_activities_worker")
-    )
-    return (
-        await ctx.session.execute(
-            select(PhotographyWorkerActivity)
-            .where(
-                PhotographyWorkerActivity.workspace_id == ctx.workspace_id,
-                PhotographyWorkerActivity.worker_id == worker_id,
-            )
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-    ).scalar_one()
-
-
-def _end_pointer(row: PhotographyWorkerActivity, reason: str, now: datetime) -> None:
-    logger.info(
-        "photography_activity.ended | workspace_id=%s worker_id=%s kind=%s step_id=%s reason=%s",
-        row.workspace_id, row.worker_id, row.kind, row.step_id, reason,
-    )
-    _clear_target(row)
-    row.ended_at = now
-    row.ended_reason = reason
-
-
-def _clear_target(row: PhotographyWorkerActivity) -> None:
-    row.kind = None
-    row.item_id = None
-    row.item_ref_snapshot = None
-    row.step_id = None
-    row.declared_record_id = None
-    row.pause_reason_id = None
-    row.activated_at = None
 
 
 async def _apply(
@@ -371,7 +310,7 @@ async def _apply(
         if row.kind is None:
             return APPLIED_UNCHANGED
         await _release(ctx, row, description="left session", now=now, effects=effects)
-        _clear_target(row)
+        clear_target(row)
         row.last_heartbeat_at = now
         return APPLIED_PAUSED
 
@@ -438,7 +377,6 @@ async def _acquire_photography_task(
         )
 
     worker_id = ctx.user_id
-    was_paused = False
     if step is None:
         added = await add_task_steps_in_session(
             ctx,
@@ -460,30 +398,8 @@ async def _acquire_photography_task(
             "photography_activity.step_added | workspace_id=%s worker_id=%s task_id=%s step_id=%s",
             ctx.workspace_id, worker_id, task.client_id, step.client_id,
         )
-    elif step.assigned_worker_id != worker_id:
-        assigned = await assign_worker_to_step_in_session(
-            ctx, task_id=task.client_id, step_id=step.client_id, worker_id=worker_id, now=now
-        )
-        effects.events.extend(assigned.pending_events)
-
-    if step.state == TaskStepStateEnum.WORKING:
-        running_for = await _open_record_credited_user(ctx, step.client_id)
-        if running_for != worker_id:
-            # Someone else is working this step in Manager: stop their run first, credited
-            # to them, so the photographer's own start does not inherit their time.
-            result = await transition_step_state_in_session(
-                ctx,
-                task_id=task.client_id,
-                step_id=step.client_id,
-                new_state=TaskStepStateEnum.PAUSED,
-                description="taken over from Session Manager",
-                credited_user_id=running_for,
-                transition_reason=TransitionReasonEnum.ACTIVE_ITEM_CHANGED.value,
-                now=now,
-            )
-            effects.events.extend(result.pending_events)
-    else:
-        was_paused = step.state == TaskStepStateEnum.PAUSED
+    was_paused = step.state == TaskStepStateEnum.PAUSED
+    effects.events.extend(await take_step_for_photographer(ctx, step, now=now))
 
     if step.state != TaskStepStateEnum.WORKING:
         result = await transition_step_state_in_session(
@@ -510,17 +426,6 @@ async def _acquire_photography_task(
     if switched:
         return APPLIED_SWITCHED
     return APPLIED_RESUMED if was_paused else APPLIED_STARTED
-
-
-async def _open_record_credited_user(ctx: ServiceContext, step_id: str) -> str | None:
-    return await ctx.session.scalar(
-        select(func.coalesce(StepStateRecord.credited_user_id, StepStateRecord.created_by_id)).where(
-            StepStateRecord.workspace_id == ctx.workspace_id,
-            StepStateRecord.step_id == step_id,
-            StepStateRecord.exited_at.is_(None),
-            StepStateRecord.is_deleted.is_(False),
-        )
-    )
 
 
 async def _acquire_non_task(
