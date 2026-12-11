@@ -1300,3 +1300,8 @@ docstrings anchor by path + symbol and cite the contract by section. The one pla
 number was load-bearing is again the stock-report write-site registry (keyed by
 `(path, line)`): extracting `add_task_steps_in_session` moved two task-state writes and I
 re-keyed both entries. Mutation sites were located by exact source string.
+
+## 2026-12-11 — stage 3 (non_task through declared states), no graph call
+
+No `archgraph_*` call; no new evidence, no re-anchor, no location findings, no subagents.
+Docstrings and the plan row anchor by path + symbol. Mutation sites by exact source string.

@@ -11,7 +11,8 @@ Session Manager through one central place.
 This is a static check over the integration packages:
 - no `session.add` / `add_all` / `merge` / `delete` of anything but the pointer row;
 - no `insert` / `update` / `delete` statement on anything but the pointer row;
-- no attribute assignment except on the pointer row, which the modules name `row`;
+- no attribute assignment except on the pointer row, which the modules name `row`, and on
+  `effects`, the command's own after-commit bookkeeping (events to dispatch);
 - no `setattr`.
 
 Master plan E4 ("D15 guard test").
@@ -33,6 +34,8 @@ PACKAGES = (
 )
 POINTER_MODEL = "PhotographyWorkerActivity"
 POINTER_VARIABLE = "row"
+# Plain in-memory objects the modules may mutate: the pointer row and the after-commit bookkeeping.
+ASSIGNABLE_VARIABLES = {POINTER_VARIABLE, "effects"}
 SESSION_WRITES = {"add", "add_all", "merge", "delete"}
 STATEMENT_WRITES = {"insert", "update", "delete"}
 
@@ -75,7 +78,7 @@ def violations_in(source: str) -> list[str]:
             targets = [node.target]
         for target in targets:
             for element in (target.elts if isinstance(target, ast.Tuple) else [target]):
-                if isinstance(element, ast.Attribute) and _base_name(element) != POINTER_VARIABLE:
+                if isinstance(element, ast.Attribute) and _base_name(element) not in ASSIGNABLE_VARIABLES:
                     found.append(f"line {node.lineno}: assigns {ast.unparse(element)}")
     return found
 
@@ -116,6 +119,7 @@ def test_the_guard_catches_each_shape_of_direct_write(snippet: str):
         "await ctx.session.execute(insert(PhotographyWorkerActivity).values(worker_id=w))",
         "pending_events.extend(result.pending_events)",
         "worker_ctx = replace(ctx, identity={})",
+        "effects.shift_changed = True",
     ],
 )
 def test_the_guard_allows_pointer_writes_and_plain_code(snippet: str):

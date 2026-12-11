@@ -20,6 +20,7 @@ from beyo_manager.models.tables.photography.photography_worker_activity import P
 from beyo_manager.models.tables.tasks.step_state_record import StepStateRecord
 from beyo_manager.models.tables.tasks.task import Task
 from beyo_manager.models.tables.tasks.task_step import TaskStep
+from beyo_manager.models.tables.users.user_declared_state_record import UserDeclaredStateRecord
 
 KIND_PHOTOGRAPHY_TASK = "photography_task"
 KIND_NON_TASK = "non_task"
@@ -73,8 +74,19 @@ async def is_still_recording(session: AsyncSession, row: PhotographyWorkerActivi
             .limit(1)
         )
         return credited == row.worker_id
-    # `non_task` arrives in stage 3 together with its writer.
-    raise NotImplementedError(f"activity kind {row.kind!r} is not readable yet")
+    # `non_task`: the declaration it opened is still open (a clock-out, a Manager-side
+    # declaration or close, or a step started in Manager closes it).
+    if row.declared_record_id is None:
+        return False
+    open_id = await session.scalar(
+        select(UserDeclaredStateRecord.client_id).where(
+            UserDeclaredStateRecord.workspace_id == row.workspace_id,
+            UserDeclaredStateRecord.client_id == row.declared_record_id,
+            UserDeclaredStateRecord.user_id == row.worker_id,
+            UserDeclaredStateRecord.exited_at.is_(None),
+        )
+    )
+    return open_id is not None
 
 
 def _iso(value: datetime | None) -> str | None:

@@ -14,16 +14,25 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
+from beyo_manager.domain.pause_reasons.enums import PauseTypeEnum
 from beyo_manager.domain.task_steps.enums import TaskStepStateEnum
 from beyo_manager.domain.tasks.enums import TaskStateEnum
 from beyo_manager.domain.transitions.enums import TransitionReasonEnum
+from beyo_manager.domain.users.enums import UserShiftStateEnum
 from beyo_manager.errors.not_found import NotFound
 from beyo_manager.errors.permissions import SessionManagerAuthError
 from beyo_manager.errors.validation import ConflictError, ValidationError
 from beyo_manager.models.database import get_db_session
 from beyo_manager.models.tables.photography.photography_worker_activity import PhotographyWorkerActivity
+from beyo_manager.models.tables.pause_reasons.pause_reason import PauseReason
+from beyo_manager.models.tables.pause_reasons.pause_reason_user_link import PauseReasonUserLink
+from beyo_manager.models.tables.pause_reasons.pause_reason_working_section_link import (
+    PauseReasonWorkingSectionLink,
+)
 from beyo_manager.models.tables.tasks.step_state_record import StepStateRecord
 from beyo_manager.models.tables.tasks.task_step import TaskStep
+from beyo_manager.models.tables.users.user_declared_state_record import UserDeclaredStateRecord
+from beyo_manager.models.tables.users.user_shift_state_record import UserShiftStateRecord
 from beyo_manager.services.commands.photography_activity import set_worker_activity as module
 from beyo_manager.services.commands.photography_activity.set_worker_activity import set_worker_activity
 from beyo_manager.services.commands.task_steps.transition_step_state import (
@@ -35,6 +44,8 @@ from tests.fixtures.session_manager_world import (
     NOW,
     seed_item,
     seed_member,
+    seed_open_shift,
+    seed_pause_reason,
     seed_step,
     seed_task,
     seed_world,
@@ -56,6 +67,16 @@ def dispatched(monkeypatch) -> list[list]:
         calls.append(list(events))
 
     monkeypatch.setattr(module.event_bus, "dispatch", _record)
+
+    async def _shift_state(session, workspace_id, user_id):
+        calls.append([("shift-state", user_id)])
+
+    async def _steps_paused(workspace_id, step_ids):
+        if step_ids:
+            calls.append([("steps-paused", sorted(step_ids))])
+
+    monkeypatch.setattr(module, "emit_worker_shift_state", _shift_state)
+    monkeypatch.setattr(module, "emit_steps_paused", _steps_paused)
     return calls
 
 
@@ -650,3 +671,302 @@ async def test_two_concurrent_sets_for_one_photographer_serialise_on_the_activit
         ).scalars().all()
         break
     assert len(running) == 1
+
+
+async def test_a_request_that_waited_for_the_lock_never_closes_a_record_before_it_began(db_session, monkeypatch, dispatched):
+    """A request is stamped when it arrives (`ctx.now`) but may wait behind another request
+    for the same worker. It must record at the time it actually applies, or it would close
+    the other request's WORKING record before that record began. Deterministic form of the
+    race the concurrency test above surfaced."""
+    world, worker = await _setup(db_session, monkeypatch)
+    item_a, task_a = await _item_with_task(db_session, world, "WAIT-A")
+    item_b, task_b = await _item_with_task(db_session, world, "WAIT-B")
+    step_a = await seed_step(db_session, world, task_a, world.photography, TaskStepStateEnum.PENDING)
+    await seed_step(db_session, world, task_b, world.photography, TaskStepStateEnum.PENDING)
+
+    def body(instance_id, item):
+        return {"instanceId": instance_id, "sequence": 1, "intent": "set", "takeOver": True, "activity": photo(item)}
+
+    waited = sm_ctx(db_session, worker_id=worker.client_id, body=body("sm-b", item_b))  # stamped first
+    await asyncio.sleep(0.01)
+    await set_worker_activity(sm_ctx(db_session, worker_id=worker.client_id, body=body("sm-a", item_a)))
+
+    result = await set_worker_activity(waited)
+
+    assert result["applied"] == "switched"
+    for record in await _records(db_session, step_a):
+        assert record.exited_at is None or record.exited_at >= record.entered_at
+
+
+# =========================================================================== non_task (stage 3, contract §6.4)
+
+
+def non_task(reason, item=None, **extra) -> dict:
+    activity = {"kind": "non_task", "pauseReasonId": reason.client_id, **extra}
+    if item is not None:
+        activity["item"] = {"sku": item.sku} if hasattr(item, "sku") else item
+    return activity
+
+
+async def _declared(db_session, worker) -> list[UserDeclaredStateRecord]:
+    return list(
+        (
+            await db_session.execute(
+                select(UserDeclaredStateRecord)
+                .where(UserDeclaredStateRecord.user_id == worker.client_id)
+                .order_by(UserDeclaredStateRecord.entered_at, UserDeclaredStateRecord.client_id)
+            )
+        ).scalars()
+    )
+
+
+async def _shift_records(db_session, worker) -> list[UserShiftStateRecord]:
+    return list(
+        (
+            await db_session.execute(
+                select(UserShiftStateRecord)
+                .where(UserShiftStateRecord.user_id == worker.client_id)
+                .order_by(UserShiftStateRecord.entered_at, UserShiftStateRecord.client_id)
+            )
+        ).scalars()
+    )
+
+
+async def _non_task_setup(db_session, monkeypatch, *, clocked_in=True):
+    world, worker = await _setup(db_session, monkeypatch)
+    reason = await seed_pause_reason(db_session, world, "Product photos")
+    if clocked_in:
+        await seed_open_shift(db_session, world, worker, started_at=NOW - timedelta(minutes=30))
+    return world, worker, reason
+
+
+async def test_non_task_records_a_declared_state_under_the_configured_reason(db_session, monkeypatch, dispatched):
+    world, worker, reason = await _non_task_setup(db_session, monkeypatch)
+    item = await seed_item(db_session, world, sku="PUB-1", article_number="A-PUB-1")
+
+    result = await Client(db_session, worker).send(non_task(reason, item), now=T1)
+
+    assert result["applied"] == "started"
+    assert result["activity"]["current"] == {
+        "kind": "non_task", "itemId": item.client_id, "item": {"sku": "PUB-1", "articleNumber": "A-PUB-1"},
+        "photographyRef": None, "pauseReasonId": reason.client_id, "since": T1.isoformat(), "sessionRef": None,
+    }
+    [declared] = await _declared(db_session, worker)
+    assert (declared.pause_reason_id, declared.description, declared.entered_at, declared.exited_at) == (
+        reason.client_id, "photographing A-PUB-1", T1, None
+    )
+    assert [("shift-state", worker.client_id)] in dispatched
+
+
+async def test_non_task_clocks_a_photographer_in_through_the_ordinary_clock_in(db_session, monkeypatch, dispatched):
+    world, worker, reason = await _non_task_setup(db_session, monkeypatch, clocked_in=False)
+
+    await Client(db_session, worker).send(non_task(reason, description="studio prep"), now=T1)
+
+    shift = await _shift_records(db_session, worker)
+    # Same `entered_at` for the marker and the open record, and ULIDs do not sort by
+    # creation: identify records by state, never by position.
+    assert [r.entered_at for r in shift if r.state == UserShiftStateEnum.STARTED_SHIFT] == [T1]
+    assert [r for r in shift if r.state != UserShiftStateEnum.STARTED_SHIFT and r.exited_at is None]
+    [declared] = await _declared(db_session, worker)
+    assert declared.description == "studio prep"
+
+
+async def test_non_task_does_not_clock_in_again_when_already_clocked_in(db_session, monkeypatch, dispatched):
+    world, worker, reason = await _non_task_setup(db_session, monkeypatch)
+
+    await Client(db_session, worker).send(non_task(reason, description="x"), now=T1)
+
+    markers = [r for r in await _shift_records(db_session, worker) if r.state == UserShiftStateEnum.STARTED_SHIFT]
+    assert len(markers) == 1
+
+
+async def test_an_unmatched_item_is_accepted_without_a_link(db_session, monkeypatch, dispatched):
+    world, worker, reason = await _non_task_setup(db_session, monkeypatch)
+
+    result = await Client(db_session, worker).send(non_task(reason, {"sku": "NOT-IMPORTED-7"}), now=T1)
+
+    assert (result["activity"]["current"]["itemId"], result["activity"]["current"]["item"]) == (None, None)
+    [declared] = await _declared(db_session, worker)
+    assert declared.description == "photographing NOT-IMPORTED-7"
+
+
+async def test_switching_from_photography_to_non_task_pauses_the_step_with_changed_active_item(db_session, monkeypatch, dispatched):
+    world, worker, reason = await _non_task_setup(db_session, monkeypatch)
+    item, task = await _item_with_task(db_session, world, "P2N-1")
+    step = await seed_step(db_session, world, task, world.photography, TaskStepStateEnum.PENDING)
+    published = await seed_item(db_session, world, sku="P2N-PUB", article_number="A-P2N-PUB")
+    client = Client(db_session, worker)
+    await client.send(photo(item), now=T1)
+
+    result = await client.send(non_task(reason, published), now=T2)
+
+    assert result["applied"] == "switched"
+    paused = await _open_record(db_session, step)
+    assert (paused.state, paused.transition_reason, paused.description) == (
+        TaskStepStateEnum.PAUSED, TransitionReasonEnum.ACTIVE_ITEM_CHANGED.value, "switched to A-P2N-PUB"
+    )
+    [declared] = await _declared(db_session, worker)
+    assert declared.exited_at is None
+
+
+async def test_switching_from_non_task_to_photography_closes_the_declared_state(db_session, monkeypatch, dispatched):
+    world, worker, reason = await _non_task_setup(db_session, monkeypatch)
+    item, task = await _item_with_task(db_session, world, "N2P-1")
+    step = await seed_step(db_session, world, task, world.photography, TaskStepStateEnum.PENDING)
+    client = Client(db_session, worker)
+    await client.send(non_task(reason, description="x"), now=T1)
+
+    result = await client.send(photo(item), now=T2)
+
+    assert result["applied"] == "switched"
+    [declared] = await _declared(db_session, worker)
+    assert (declared.exited_at, declared.closed_by_id) == (T2, worker.client_id)
+    await db_session.refresh(step)
+    assert step.state == TaskStepStateEnum.WORKING
+
+
+async def test_leaving_non_task_closes_the_declared_state(db_session, monkeypatch, dispatched):
+    world, worker, reason = await _non_task_setup(db_session, monkeypatch)
+    client = Client(db_session, worker)
+    await client.send(non_task(reason, description="x"), now=T1)
+
+    result = await client.send(None, now=T2)
+
+    assert result["applied"] == "paused"
+    [declared] = await _declared(db_session, worker)
+    assert declared.exited_at == T2
+
+
+async def test_the_same_non_task_again_is_unchanged_and_another_reason_switches(db_session, monkeypatch, dispatched):
+    world, worker, reason = await _non_task_setup(db_session, monkeypatch)
+    other_reason = await seed_pause_reason(db_session, world, "Editing")
+    item = await seed_item(db_session, world, sku="SAME-NT", article_number="A-SAME-NT")
+    client = Client(db_session, worker)
+    await client.send(non_task(reason, item), now=T1)
+
+    same = await client.send(non_task(reason, item), now=T2)
+    other = await client.send(non_task(other_reason, item), now=T3)
+
+    assert (same["applied"], other["applied"]) == ("unchanged", "switched")
+    declared = await _declared(db_session, worker)
+    assert [(d.pause_reason_id, d.exited_at) for d in declared] == [
+        (reason.client_id, T3), (other_reason.client_id, None),
+    ]
+
+
+async def test_non_task_pauses_other_task_work_with_the_configured_reason(db_session, monkeypatch, dispatched):
+    world, worker, reason = await _non_task_setup(db_session, monkeypatch)
+    other_item, other_task = await _item_with_task(db_session, world, "NTO-1")
+    other = await seed_step(db_session, world, other_task, world.other_section, TaskStepStateEnum.WORKING, worker=worker)
+
+    await Client(db_session, worker).send(non_task(reason, description="x"), now=T1)
+
+    paused = await _open_record(db_session, other)
+    assert (paused.state, paused.pause_reason_id) == (TaskStepStateEnum.PAUSED, reason.client_id)
+    assert [("steps-paused", [other.client_id])] in dispatched
+
+
+async def test_a_declared_state_opened_in_manager_is_replaced(db_session, monkeypatch, dispatched):
+    world, worker, reason = await _non_task_setup(db_session, monkeypatch)
+    lunch = await seed_pause_reason(db_session, world, "Lunch")
+    db_session.add(UserDeclaredStateRecord(
+        workspace_id=world.ws, user_id=worker.client_id, pause_reason_id=lunch.client_id,
+        entered_at=NOW - timedelta(minutes=5), created_by_id=worker.client_id,
+    ))
+    await db_session.flush()
+
+    await Client(db_session, worker).send(non_task(reason, description="x"), now=T1)
+
+    declared = await _declared(db_session, worker)
+    assert [(d.pause_reason_id, d.exited_at) for d in declared] == [(lunch.client_id, T1), (reason.client_id, None)]
+
+
+async def test_a_declared_state_closed_in_manager_ends_the_activity(db_session, monkeypatch, dispatched):
+    world, worker, reason = await _non_task_setup(db_session, monkeypatch)
+    client = Client(db_session, worker)
+    await client.send(non_task(reason, description="x"), now=T1)
+    [declared] = await _declared(db_session, worker)
+    declared.exited_at = T2
+    declared.closed_by_id = world.admin.client_id
+    await db_session.flush()
+
+    beat = await client.heartbeat(non_task(reason, description="x"), now=T3)
+
+    assert (beat["applied"], beat["activity"]["ended"]["reason"]) == ("ended", "changed_in_manager")
+
+
+@pytest.mark.parametrize(
+    "variant", ["unknown", "blocker", "deleted", "other-section-only", "other-worker-only"],
+)
+async def test_a_reason_session_manager_may_not_use_is_pause_reason_invalid(db_session, monkeypatch, dispatched, variant):
+    world, worker, _ = await _non_task_setup(db_session, monkeypatch)
+    colleague = await seed_member(db_session, world, f"pr-{world.ws[-6:].lower()}", sections=[world.photography])
+    if variant == "unknown":
+        reason = PauseReason(client_id="par_unknown")
+    else:
+        reason = await seed_pause_reason(
+            db_session, world, f"r-{variant}",
+            pause_type=PauseTypeEnum.BLOCKER if variant == "blocker" else PauseTypeEnum.PERSONAL,
+            deleted=variant == "deleted",
+        )
+        if variant == "other-section-only":
+            db_session.add(PauseReasonWorkingSectionLink(
+                workspace_id=world.ws, pause_reason_id=reason.client_id, working_section_id=world.other_section.client_id,
+            ))
+        if variant == "other-worker-only":
+            db_session.add(PauseReasonUserLink(
+                workspace_id=world.ws, pause_reason_id=reason.client_id, user_id=colleague.client_id,
+            ))
+        await db_session.flush()
+
+    with pytest.raises(ValidationError) as refused:
+        await Client(db_session, worker).send(non_task(reason, description="x"))
+
+    assert str(refused.value).startswith("PAUSE_REASON_INVALID: ")
+    assert await _declared(db_session, worker) == []
+
+
+async def test_a_reason_requiring_a_description_needs_one_or_an_item(db_session, monkeypatch, dispatched):
+    world, worker, _ = await _non_task_setup(db_session, monkeypatch)
+    reason = await seed_pause_reason(db_session, world, "Explain", requires_description=True)
+    client = Client(db_session, worker)
+
+    with pytest.raises(ValidationError) as refused:
+        await client.send(non_task(reason), now=T1)
+    with_item = await client.send(non_task(reason, {"sku": "RAW-1"}), now=T2)
+
+    assert str(refused.value).startswith("INVALID_REQUEST: ")
+    assert with_item["applied"] == "started"
+
+
+@pytest.mark.parametrize(
+    "activity",
+    [
+        {"kind": "non_task"},
+        {"kind": "non_task", "pauseReasonId": "  "},
+        {"kind": "non_task", "pauseReasonId": "par_1", "item": "SKU-1"},
+        {"kind": "non_task", "pauseReasonId": "par_1", "description": "x" * 513},
+    ],
+    ids=["no-reason", "blank-reason", "item-not-object", "description-too-long"],
+)
+async def test_malformed_non_task_bodies_are_invalid_request(db_session, monkeypatch, activity):
+    world, worker = await _setup(db_session, monkeypatch)
+    body = {"instanceId": "sm-a", "sequence": 1, "intent": "set", "activity": activity}
+    with pytest.raises(ValidationError) as refused:
+        await set_worker_activity(sm_ctx(db_session, worker_id=worker.client_id, body=body))
+    assert str(refused.value).startswith("INVALID_REQUEST: ")
+
+
+async def test_a_shift_left_open_past_its_work_day_is_closed_before_new_time_is_recorded(db_session, monkeypatch, dispatched):
+    world, worker = await _setup(db_session, monkeypatch)
+    reason = await seed_pause_reason(db_session, world, "Product photos")
+    await seed_open_shift(db_session, world, worker, started_at=NOW - timedelta(days=2))
+
+    await Client(db_session, worker).send(non_task(reason, description="x"), now=T1)
+
+    records = await _shift_records(db_session, worker)
+    old = [r for r in records if r.entered_at < NOW - timedelta(days=1)]
+    assert old and all(r.exited_at is not None and r.exited_at < NOW for r in old)
+    markers = [r for r in await _shift_records(db_session, worker) if r.state == UserShiftStateEnum.STARTED_SHIFT]
+    assert [m.entered_at for m in markers][-1] == T1
